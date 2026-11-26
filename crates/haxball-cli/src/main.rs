@@ -2,6 +2,7 @@
 
 mod bot;
 mod replay;
+mod video;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,6 +13,7 @@ use haxball_core::MAX_PLAYERS;
 
 use crate::bot::create_bot;
 use crate::replay::{run_match, verify_replay, MatchOptions, ReplayFile};
+use crate::video::export_replay_to_mp4;
 
 fn validate_team_size(team_size: usize) -> Result<usize, String> {
     if !(1..=MAX_PLAYERS / 2).contains(&team_size) {
@@ -101,6 +103,21 @@ enum Commands {
         /// Path to the `.replay.json` file.
         #[arg(long)]
         replay: PathBuf,
+    },
+    /// Render a `.replay.json` file headlessly at 60 FPS into an H.264 `.mp4` video via `ffmpeg`.
+    ExportVideo {
+        /// Path to the input `.replay.json` file.
+        #[arg(long)]
+        replay: PathBuf,
+        /// Path to the output `.mp4` video file.
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+        /// Video width in pixels (even integer >= 320).
+        #[arg(long, default_value_t = 1280)]
+        width: u32,
+        /// Video height in pixels (even integer >= 240).
+        #[arg(long, default_value_t = 720)]
+        height: u32,
     },
 }
 
@@ -324,6 +341,27 @@ fn main() -> Result<(), String> {
                 hash
             );
         }
+        Commands::ExportVideo {
+            replay,
+            out,
+            width,
+            height,
+        } => {
+            let text = fs::read_to_string(&replay)
+                .map_err(|e| format!("failed to read {}: {e}", replay.display()))?;
+            let parsed: ReplayFile = serde_json::from_str(&text)
+                .map_err(|e| format!("failed to parse replay JSON: {e}"))?;
+            let start = std::time::Instant::now();
+            export_replay_to_mp4(&parsed, &out, width, height)?;
+            println!(
+                "Exported {} frames ({}x{} @ 60fps) to {} in {:.2}s",
+                u64::from(parsed.metadata.total_ticks) + 1,
+                width,
+                height,
+                out.display(),
+                start.elapsed().as_secs_f64()
+            );
+        }
     }
 
     Ok(())
@@ -415,6 +453,54 @@ mod tests {
         let mut bad_ver = parsed;
         bad_ver.metadata.version = 999;
         assert!(verify_replay(&bad_ver).is_err());
+    }
+
+    #[test]
+    fn video_renderer_produces_non_empty_frame() {
+        let state = haxball_core::GameState::new(1, 1);
+        let obs = state.observe();
+        let mut pixmap = tiny_skia::Pixmap::new(640, 360).unwrap();
+        let trail = std::collections::VecDeque::new();
+        crate::video::render_frame(&mut pixmap, &obs, state.config.goalpost_radius, &trail);
+        // Verify alpha channel is opaque across frame
+        assert_eq!(pixmap.data().len(), 640 * 360 * 4);
+        assert!(pixmap
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[3] == 255));
+    }
+
+    #[test]
+    fn export_video_validates_inputs_before_spawning_ffmpeg() {
+        let mut red = IdleBot;
+        let mut blue = IdleBot;
+        let opts = MatchOptions {
+            seed: 1,
+            team_size: 1,
+            preset: "classic".to_string(),
+            max_ticks: Some(10),
+            score_limit: Some(3),
+            keyframe_interval: 60,
+        };
+        let replay = run_match(&mut red, &mut blue, &opts);
+        let dummy_out = PathBuf::from("/tmp/should_not_be_created.mp4");
+
+        assert!(export_replay_to_mp4(&replay, &dummy_out, 641, 360).is_err());
+        assert!(export_replay_to_mp4(&replay, &dummy_out, 160, 120).is_err());
+
+        let mut bad_ver = replay.clone();
+        bad_ver.metadata.version = 99;
+        assert!(export_replay_to_mp4(&bad_ver, &dummy_out, 640, 360).is_err());
+
+        let mut bad_team = replay.clone();
+        bad_team.metadata.team_size = 0;
+        assert!(export_replay_to_mp4(&bad_team, &dummy_out, 640, 360).is_err());
+
+        let mut bad_inputs = replay;
+        bad_inputs.inputs_b64 = String::new();
+        assert!(export_replay_to_mp4(&bad_inputs, &dummy_out, 640, 360).is_err());
     }
 
     #[test]
