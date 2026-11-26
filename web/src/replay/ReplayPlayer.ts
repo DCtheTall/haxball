@@ -1,0 +1,226 @@
+import type { GameStateSnapshot, StadiumPreset } from '../engine/types';
+import { HaxBallEngine } from '../engine/wasmLoader';
+import { REPLAY_FORMAT_VERSION, type ReplayFile } from './types';
+
+export interface DecodedKeyframe {
+  tick: number;
+  bytes: Uint8Array;
+}
+
+/** Decodes a standard base64 string into a `Uint8Array`. */
+export function decodeBase64(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+/** Binary search for the largest index `i` with `keyframes[i].tick <= targetTick`, or `-1` if none. */
+export function findNearestKeyframeIndex(
+  keyframes: ReadonlyArray<{ tick: number }>,
+  targetTick: number,
+): number {
+  let lo = 0;
+  let hi = keyframes.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (keyframes[mid].tick <= targetTick) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
+/** Validates a parsed `ReplayFile` and returns its decoded input byte buffer. */
+export function validateAndDecodeReplay(replay: ReplayFile): {
+  rawInputs: Uint8Array;
+  keyframes: DecodedKeyframe[];
+  preset: StadiumPreset;
+  teamSize: 1 | 2;
+} {
+  if (!replay || typeof replay !== 'object' || !replay.metadata) {
+    throw new Error('Invalid replay file: missing metadata');
+  }
+  const m = replay.metadata;
+  if (m.version !== REPLAY_FORMAT_VERSION) {
+    throw new Error(`Unsupported replay version ${m.version} (expected ${REPLAY_FORMAT_VERSION})`);
+  }
+  if (m.teamSize !== 1 && m.teamSize !== 2) {
+    throw new Error(`Invalid teamSize ${m.teamSize} (expected 1 or 2)`);
+  }
+  if (!Number.isInteger(m.totalTicks) || m.totalTicks < 0) {
+    throw new Error(`Invalid totalTicks ${m.totalTicks}`);
+  }
+  if (typeof replay.inputsB64 !== 'string') {
+    throw new Error('Invalid replay file: inputsB64 must be a base64 string');
+  }
+
+  const rawInputs = decodeBase64(replay.inputsB64);
+  const stride = m.teamSize * 2;
+  const expectedLen = m.totalTicks * stride;
+  if (rawInputs.length !== expectedLen) {
+    throw new Error(`Input buffer length mismatch: got ${rawInputs.length}, expected ${expectedLen}`);
+  }
+
+  const keyframes: DecodedKeyframe[] = (replay.keyframes ?? [])
+    .map((kf) => {
+      if (!Number.isInteger(kf.tick) || kf.tick < 0 || kf.tick > m.totalTicks) {
+        throw new Error(`Invalid keyframe tick ${kf.tick} (expected 0..${m.totalTicks})`);
+      }
+      if (typeof kf.stateB64 !== 'string') {
+        throw new Error(`Invalid keyframe stateB64 at tick ${kf.tick}`);
+      }
+      return {
+        tick: kf.tick,
+        bytes: decodeBase64(kf.stateB64),
+      };
+    })
+    .sort((a, b) => a.tick - b.tick);
+
+  const preset: StadiumPreset =
+    String(m.stadiumPreset).toLowerCase() === 'big' ? 'big' : 'classic';
+
+  return {
+    rawInputs,
+    keyframes,
+    preset,
+    teamSize: m.teamSize,
+  };
+}
+
+/** Deterministic browser replay engine backed by `haxball-wasm` + 60-tick keyframes. */
+export class ReplayPlayer {
+  readonly replay: ReplayFile;
+  private readonly engine: HaxBallEngine;
+  private readonly rawInputs: Uint8Array;
+  private readonly keyframes: DecodedKeyframe[];
+  private readonly stride: number;
+  private readonly preset: StadiumPreset;
+  private readonly teamSize: 1 | 2;
+  private currentTick = 0;
+
+  private constructor(
+    replay: ReplayFile,
+    engine: HaxBallEngine,
+    rawInputs: Uint8Array,
+    keyframes: DecodedKeyframe[],
+    preset: StadiumPreset,
+    teamSize: 1 | 2,
+  ) {
+    this.replay = replay;
+    this.engine = engine;
+    this.rawInputs = rawInputs;
+    this.keyframes = keyframes;
+    this.preset = preset;
+    this.teamSize = teamSize;
+    this.stride = teamSize * 2;
+  }
+
+  static async create(replay: ReplayFile): Promise<ReplayPlayer> {
+    const { rawInputs, keyframes, preset, teamSize } = validateAndDecodeReplay(replay);
+    const engine = await HaxBallEngine.create(replay.metadata.seed, teamSize, preset);
+
+    // Sync match duration & score limit so Wasm matches the Rust CLI's exact rules
+    const cfg = engine.getPhysicsConfig();
+    cfg.matchDurationTicks = replay.metadata.matchDurationTicks;
+    cfg.scoreLimit = replay.metadata.scoreLimit;
+    engine.updatePhysicsConfig(cfg);
+
+    return new ReplayPlayer(replay, engine, rawInputs, keyframes, preset, teamSize);
+  }
+
+  get tick(): number {
+    return this.currentTick;
+  }
+
+  get totalTicks(): number {
+    return this.replay.metadata.totalTicks;
+  }
+
+  getSnapshot(): GameStateSnapshot {
+    return this.engine.getSnapshot();
+  }
+
+  stateHashHex(): string {
+    return this.engine.stateHashHex();
+  }
+
+  /** Advances playback by `count` ticks (clamped to `totalTicks`). */
+  stepForward(count = 1): boolean {
+    const remaining = this.totalTicks - this.currentTick;
+    const toStep = Math.min(Math.max(0, count), remaining);
+    if (toStep === 0) return false;
+
+    const startByte = this.currentTick * this.stride;
+    const endByte = (this.currentTick + toStep) * this.stride;
+    this.engine.stepMany(this.rawInputs.subarray(startByte, endByte), toStep);
+    this.currentTick += toStep;
+    return true;
+  }
+
+  /** Seeks to an exact tick using the nearest preceding keyframe + `stepMany()`. */
+  seekToTick(targetTick: number): void {
+    const clamped = Math.max(0, Math.min(Math.floor(targetTick), this.totalTicks));
+    if (clamped === this.currentTick) return;
+
+    // Fast path: stepping forward a short distance without needing keyframe reload
+    if (clamped > this.currentTick && clamped - this.currentTick <= 90) {
+      this.stepForward(clamped - this.currentTick);
+      return;
+    }
+
+    const kfIdx = findNearestKeyframeIndex(this.keyframes, clamped);
+    if (kfIdx >= 0) {
+      const kf = this.keyframes[kfIdx];
+      this.engine.loadState(kf.bytes);
+      this.currentTick = kf.tick;
+    } else {
+      this.engine.reset(this.replay.metadata.seed, this.teamSize, this.preset);
+      const cfg = this.engine.getPhysicsConfig();
+      cfg.matchDurationTicks = this.replay.metadata.matchDurationTicks;
+      cfg.scoreLimit = this.replay.metadata.scoreLimit;
+      this.engine.updatePhysicsConfig(cfg);
+      this.currentTick = 0;
+    }
+
+    if (clamped > this.currentTick) {
+      this.stepForward(clamped - this.currentTick);
+    }
+  }
+
+  /**
+   * Verifies bit-exact Rust CLI ↔ Browser Wasm determinism by re-simulating all `totalTicks`
+   * from tick 0 through Wasm (bypassing keyframes) and comparing `stateHashHex()` against
+   * `metadata.finalStateHash`, then restores the prior tick.
+   */
+  verifyFinalHash(): { matches: boolean; actualHash: string; expectedHash: string } {
+    const savedTick = this.currentTick;
+    this.engine.reset(this.replay.metadata.seed, this.teamSize, this.preset);
+    const cfg = this.engine.getPhysicsConfig();
+    cfg.matchDurationTicks = this.replay.metadata.matchDurationTicks;
+    cfg.scoreLimit = this.replay.metadata.scoreLimit;
+    this.engine.updatePhysicsConfig(cfg);
+    if (this.totalTicks > 0) {
+      this.engine.stepMany(this.rawInputs, this.totalTicks);
+    }
+    const actualHash = this.engine.stateHashHex();
+    const expectedHash = this.replay.metadata.finalStateHash;
+    this.currentTick = this.totalTicks;
+    this.seekToTick(savedTick);
+    return {
+      matches: actualHash === expectedHash,
+      actualHash,
+      expectedHash,
+    };
+  }
+
+  free(): void {
+    this.engine.free();
+  }
+}

@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import {
+  decodeBase64,
+  findNearestKeyframeIndex,
+  validateAndDecodeReplay,
+} from './ReplayPlayer';
+import type { ReplayFile } from './types';
+
+function makeMinimalReplay(overrides: Partial<ReplayFile['metadata']> = {}): ReplayFile {
+  // 2 ticks * 2 players = 4 zero bytes -> base64 "AAAAAA=="
+  return {
+    metadata: {
+      version: 1,
+      seed: 1,
+      stadiumPreset: 'classic',
+      teamSize: 1,
+      matchDurationTicks: 10800,
+      scoreLimit: 3,
+      redTeam: 'ChaserBot',
+      blueTeam: 'GoalieBot',
+      finalScore: [0, 0],
+      totalTicks: 2,
+      goalEvents: [],
+      finalStateHash: '0123456789abcdef',
+      keyframeInterval: 60,
+      elapsedMs: 1.5,
+      redFaults: 0,
+      blueFaults: 0,
+      ...overrides,
+    },
+    inputsB64: 'AAAAAA==',
+    keyframes: [{ tick: 0, stateB64: 'SFhCMQ==' }],
+  };
+}
+
+describe('ReplayPlayer helpers', () => {
+  it('decodes base64 to exact bytes', () => {
+    const bytes = decodeBase64('SFhCMQ=='); // "HXB1"
+    expect(Array.from(bytes)).toEqual([72, 88, 66, 49]);
+  });
+
+  it('finds nearest preceding keyframe via binary search', () => {
+    const kfs = [{ tick: 0 }, { tick: 60 }, { tick: 120 }, { tick: 180 }];
+    expect(findNearestKeyframeIndex(kfs, 0)).toBe(0);
+    expect(findNearestKeyframeIndex(kfs, 59)).toBe(0);
+    expect(findNearestKeyframeIndex(kfs, 60)).toBe(1);
+    expect(findNearestKeyframeIndex(kfs, 179)).toBe(2);
+    expect(findNearestKeyframeIndex(kfs, 250)).toBe(3);
+    expect(findNearestKeyframeIndex([], 10)).toBe(-1);
+  });
+
+  it('validates replay metadata and input byte length', () => {
+    const valid = validateAndDecodeReplay(makeMinimalReplay());
+    expect(valid.rawInputs.length).toBe(4);
+    expect(valid.preset).toBe('classic');
+    expect(valid.teamSize).toBe(1);
+
+    expect(() => validateAndDecodeReplay(makeMinimalReplay({ version: 2 }))).toThrow(
+      /Unsupported replay version/,
+    );
+    expect(() => validateAndDecodeReplay(makeMinimalReplay({ teamSize: 3 }))).toThrow(
+      /Invalid teamSize/,
+    );
+    expect(() => validateAndDecodeReplay(makeMinimalReplay({ totalTicks: 10 }))).toThrow(
+      /length mismatch/,
+    );
+  });
+
+  it('sorts unsorted keyframes and rejects invalid inputsB64 or out-of-range keyframe ticks', () => {
+    const unsorted = makeMinimalReplay();
+    unsorted.keyframes = [
+      { tick: 2, stateB64: 'SFhCMQ==' },
+      { tick: 0, stateB64: 'SFhCMQ==' },
+    ];
+    const decoded = validateAndDecodeReplay(unsorted);
+    expect(decoded.keyframes.map((k) => k.tick)).toEqual([0, 2]);
+
+    const badInputs = makeMinimalReplay();
+    (badInputs as unknown as { inputsB64: unknown }).inputsB64 = 123;
+    expect(() => validateAndDecodeReplay(badInputs)).toThrow(/inputsB64/);
+
+    const negKf = makeMinimalReplay();
+    negKf.keyframes = [{ tick: -1, stateB64: 'SFhCMQ==' }];
+    expect(() => validateAndDecodeReplay(negKf)).toThrow(/Invalid keyframe tick/);
+
+    const futureKf = makeMinimalReplay();
+    futureKf.keyframes = [{ tick: 99, stateB64: 'SFhCMQ==' }];
+    expect(() => validateAndDecodeReplay(futureKf)).toThrow(/Invalid keyframe tick/);
+  });
+});

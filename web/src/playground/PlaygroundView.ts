@@ -48,6 +48,7 @@ export class PlaygroundView {
   private teamSize: 1 | 2 = 1;
   private paused = false;
   private showDebug = false;
+  private destroyed = false;
   private seed = 1;
   private config: PhysicsConfig | null = null;
 
@@ -71,7 +72,12 @@ export class PlaygroundView {
       throw new Error('Missing #pitch-canvas element');
     }
     this.renderer = new CanvasRenderer(canvas);
-    this.engine = await HaxBallEngine.create(this.seed, this.teamSize, this.preset);
+    const engine = await HaxBallEngine.create(this.seed, this.teamSize, this.preset);
+    if (this.destroyed) {
+      engine.free();
+      return;
+    }
+    this.engine = engine;
     this.config = this.engine.getPhysicsConfig();
     this.syncSlidersFromConfig();
     this.keyboard.attach(window);
@@ -83,6 +89,7 @@ export class PlaygroundView {
   }
 
   destroy(): void {
+    this.destroyed = true;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
