@@ -1,0 +1,663 @@
+//! Deterministic 60Hz `GameState`, 6-stage `step()` pipeline, observations, and binary snapshots.
+
+use crate::math::Vec2;
+use crate::physics::{resolve_disc_disc, resolve_disc_plane, resolve_disc_segment};
+use crate::stadium::{StadiumConfig, StadiumGeometry};
+use crate::types::{
+    collision_flags, Disk, EntityObservation, GamePhase, ObservationSnapshot, PlayerInput,
+    PlayerObservation, Team, MAX_PLAYERS,
+};
+
+const KICK_FLASH_TICKS: u8 = 8;
+const SNAPSHOT_MAGIC: [u8; 4] = *b"HXB1";
+
+/// Complete deterministic match state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameState {
+    pub seed: u64,
+    pub config: StadiumConfig,
+    pub geometry: StadiumGeometry,
+    pub team_size: usize,
+    pub active_players: usize,
+    pub tick: u32,
+    pub phase: GamePhase,
+    pub scores: [u8; 2],
+    pub ball: Disk,
+    pub players: [Disk; MAX_PLAYERS],
+    pub kick_cooldowns: [u8; MAX_PLAYERS],
+    pub prev_kick_pressed: [bool; MAX_PLAYERS],
+    pub kick_armed: [bool; MAX_PLAYERS],
+    pub is_kicking: [bool; MAX_PLAYERS],
+    pub kick_flash: [u8; MAX_PLAYERS],
+    pub goal_reset_timer: u16,
+    pub next_kickoff_team: Team,
+    pub last_touch_team: Option<Team>,
+}
+
+impl GameState {
+    /// Creates a new match using the classic stadium preset.
+    /// `team_size` is clamped to `1..=2` (1v1 or 2v2).
+    pub fn new(seed: u64, team_size: usize) -> Self {
+        Self::with_config(seed, team_size, StadiumConfig::classic())
+    }
+
+    /// Creates a new match with an explicit `StadiumConfig`.
+    pub fn with_config(seed: u64, team_size: usize, config: StadiumConfig) -> Self {
+        let clamped_team_size = team_size.clamp(1, MAX_PLAYERS / 2);
+        let active_players = clamped_team_size * 2;
+        let geometry = StadiumGeometry::from_config(&config);
+
+        let mut state = Self {
+            seed,
+            config,
+            geometry,
+            team_size: clamped_team_size,
+            active_players,
+            tick: 0,
+            phase: GamePhase::KickoffRed,
+            scores: [0, 0],
+            ball: Self::make_ball(&config),
+            players: [Disk::default(); MAX_PLAYERS],
+            kick_cooldowns: [0; MAX_PLAYERS],
+            prev_kick_pressed: [false; MAX_PLAYERS],
+            kick_armed: [false; MAX_PLAYERS],
+            is_kicking: [false; MAX_PLAYERS],
+            kick_flash: [0; MAX_PLAYERS],
+            goal_reset_timer: 0,
+            next_kickoff_team: Team::Red,
+            last_touch_team: None,
+        };
+
+        state.reset_positions_for_kickoff(Team::Red);
+        state
+    }
+
+    /// Updates physics configuration live (e.g. from the Playground tuning UI),
+    /// rebuilding static geometry and syncing active disc properties without resetting scores.
+    pub fn apply_config(&mut self, config: StadiumConfig) {
+        self.config = config;
+        self.geometry = StadiumGeometry::from_config(&config);
+
+        self.ball.radius = config.ball_radius;
+        self.ball.inv_mass = config.ball_inv_mass;
+        self.ball.damping = config.ball_damping;
+        self.ball.b_coef = config.ball_b_coef;
+
+        for i in 0..self.active_players {
+            self.players[i].radius = config.player_radius;
+            self.players[i].inv_mass = config.player_inv_mass;
+            self.players[i].damping = config.player_damping;
+            self.players[i].b_coef = config.player_b_coef;
+        }
+    }
+
+    /// Returns the team for player index `idx` (`0..team_size` = Red, `team_size..active_players` = Blue).
+    #[inline]
+    pub fn player_team(&self, idx: usize) -> Team {
+        if idx < self.team_size {
+            Team::Red
+        } else {
+            Team::Blue
+        }
+    }
+
+    fn make_ball(cfg: &StadiumConfig) -> Disk {
+        Disk {
+            pos: Vec2::ZERO,
+            vel: Vec2::ZERO,
+            radius: cfg.ball_radius,
+            inv_mass: cfg.ball_inv_mass,
+            damping: cfg.ball_damping,
+            b_coef: cfg.ball_b_coef,
+            c_group: collision_flags::BALL,
+            c_mask: collision_flags::ALL & !(collision_flags::RED_KO | collision_flags::BLUE_KO),
+        }
+    }
+
+    fn player_collision_mask(phase: GamePhase) -> u32 {
+        let base = collision_flags::ALL & !(collision_flags::RED_KO | collision_flags::BLUE_KO);
+        match phase {
+            GamePhase::KickoffRed => base | collision_flags::RED_KO,
+            GamePhase::KickoffBlue => base | collision_flags::BLUE_KO,
+            GamePhase::Playing | GamePhase::GoalScored | GamePhase::Finished => base,
+        }
+    }
+
+    fn sync_kickoff_masks(&mut self) {
+        let mask = Self::player_collision_mask(self.phase);
+        for i in 0..self.active_players {
+            self.players[i].c_mask = mask;
+        }
+    }
+
+    /// Resets ball and player positions for kickoff and activates the corresponding kickoff barrier.
+    pub fn reset_positions_for_kickoff(&mut self, kickoff_team: Team) {
+        self.phase = match kickoff_team {
+            Team::Red => GamePhase::KickoffRed,
+            Team::Blue => GamePhase::KickoffBlue,
+        };
+        self.ball = Self::make_ball(&self.config);
+        self.goal_reset_timer = 0;
+
+        let spawn_x = (self.config.pitch_half_width * 0.45)
+            .max(self.config.kickoff_radius + self.config.player_radius + 20.0);
+        let spread_y = if self.team_size == 2 {
+            self.config.pitch_half_height * 0.35
+        } else {
+            0.0
+        };
+
+        let mask = Self::player_collision_mask(self.phase);
+
+        for i in 0..self.active_players {
+            let team = self.player_team(i);
+            let slot = if team == Team::Red {
+                i
+            } else {
+                i - self.team_size
+            };
+            let x = if team == Team::Red { -spawn_x } else { spawn_x };
+            let y = if self.team_size == 1 {
+                0.0
+            } else if slot == 0 {
+                -spread_y
+            } else {
+                spread_y
+            };
+
+            let c_group = if team == Team::Red {
+                collision_flags::RED
+            } else {
+                collision_flags::BLUE
+            };
+
+            self.players[i] = Disk {
+                pos: Vec2::new(x, y),
+                vel: Vec2::ZERO,
+                radius: self.config.player_radius,
+                inv_mass: self.config.player_inv_mass,
+                damping: self.config.player_damping,
+                b_coef: self.config.player_b_coef,
+                c_group,
+                c_mask: mask,
+            };
+            self.kick_cooldowns[i] = 0;
+            self.kick_armed[i] = false;
+            self.is_kicking[i] = false;
+            self.kick_flash[i] = 0;
+        }
+    }
+
+    /// Advances the simulation by exactly one 1/60s tick using the 6-stage deterministic pipeline.
+    pub fn step(&mut self, inputs: &[PlayerInput]) {
+        if self.phase == GamePhase::Finished {
+            return;
+        }
+
+        self.tick = self.tick.saturating_add(1);
+
+        // --- Stage 1: Input Acceleration & Kick Arming ---
+        for i in 0..self.active_players {
+            let input = inputs.get(i).copied().unwrap_or_default();
+
+            if self.kick_cooldowns[i] > 0 {
+                self.kick_cooldowns[i] -= 1;
+            }
+            if self.kick_flash[i] > 0 {
+                self.kick_flash[i] -= 1;
+            }
+
+            let kick_pressed = input.has(PlayerInput::KICK);
+            if kick_pressed && !self.prev_kick_pressed[i] {
+                self.kick_armed[i] = true;
+            } else if !kick_pressed {
+                self.kick_armed[i] = false;
+            }
+            self.prev_kick_pressed[i] = kick_pressed;
+
+            let kicking_now = self.kick_armed[i] && self.kick_cooldowns[i] == 0;
+            self.is_kicking[i] = kicking_now;
+
+            let dir = input.move_dir();
+            let accel = if kicking_now {
+                self.config.kicking_accel
+            } else {
+                self.config.player_accel
+            };
+            self.players[i].vel = self.players[i].vel + dir.scale(accel);
+        }
+
+        // --- Stage 2: Kick Detection & Impulse ---
+        let mut ball_touched_by: Option<Team> = None;
+        let max_kick_dist =
+            self.config.player_radius + self.config.ball_radius + self.config.kick_margin;
+        let max_kick_dist_sq = max_kick_dist * max_kick_dist;
+
+        for i in 0..self.active_players {
+            if self.is_kicking[i] {
+                let delta = self.ball.pos - self.players[i].pos;
+                let dist_sq = delta.length_sq();
+                if dist_sq <= max_kick_dist_sq {
+                    let dir = if dist_sq > 1e-12 {
+                        delta.scale(1.0 / dist_sq.sqrt())
+                    } else {
+                        Vec2::new(1.0, 0.0)
+                    };
+                    let impulse_mag = self.config.kick_strength * self.ball.inv_mass;
+                    self.ball.vel = self.ball.vel + dir.scale(impulse_mag);
+                    self.kick_cooldowns[i] = self.config.kick_cooldown_ticks;
+                    self.kick_flash[i] = KICK_FLASH_TICKS;
+                    self.kick_armed[i] = false;
+                    self.is_kicking[i] = false;
+                    ball_touched_by = Some(self.player_team(i));
+                }
+            }
+        }
+
+        // --- Stage 3: Position Integration ---
+        self.ball.pos = self.ball.pos + self.ball.vel;
+        for i in 0..self.active_players {
+            self.players[i].pos = self.players[i].pos + self.players[i].vel;
+        }
+
+        // --- Stage 4: Iterative Collision Resolution ---
+        let iterations = self.config.collision_iterations.max(1);
+        for _ in 0..iterations {
+            // Player vs Player
+            for i in 0..self.active_players {
+                for j in (i + 1)..self.active_players {
+                    let (left, right) = self.players.split_at_mut(j);
+                    resolve_disc_disc(&mut left[i], &mut right[0]);
+                }
+            }
+
+            // Player vs Ball
+            for i in 0..self.active_players {
+                if resolve_disc_disc(&mut self.players[i], &mut self.ball) {
+                    ball_touched_by = Some(self.player_team(i));
+                }
+            }
+
+            // Discs vs Goalposts (static anchor discs)
+            for post in &self.geometry.goalposts {
+                let mut static_post = *post;
+                resolve_disc_disc(&mut self.ball, &mut static_post);
+                for i in 0..self.active_players {
+                    let mut static_post = *post;
+                    resolve_disc_disc(&mut self.players[i], &mut static_post);
+                }
+            }
+
+            // Discs vs Segments (walls, nets, kickoff barriers)
+            for seg in &self.geometry.segments {
+                resolve_disc_segment(&mut self.ball, seg);
+                for i in 0..self.active_players {
+                    resolve_disc_segment(&mut self.players[i], seg);
+                }
+            }
+
+            // Discs vs Planes (outer arena boundaries)
+            for plane in &self.geometry.planes {
+                resolve_disc_plane(&mut self.ball, plane);
+                for i in 0..self.active_players {
+                    resolve_disc_plane(&mut self.players[i], plane);
+                }
+            }
+        }
+
+        // --- Stage 5: Exponential Velocity Damping ---
+        self.ball.vel = self.ball.vel.scale(self.ball.damping);
+        for i in 0..self.active_players {
+            let damp = if self.is_kicking[i] {
+                self.config.kicking_damping
+            } else {
+                self.players[i].damping
+            };
+            self.players[i].vel = self.players[i].vel.scale(damp);
+        }
+
+        // --- Stage 6: Game Rules & Phase Transitions ---
+        if let Some(team) = ball_touched_by {
+            self.last_touch_team = Some(team);
+            if matches!(self.phase, GamePhase::KickoffRed | GamePhase::KickoffBlue) {
+                self.phase = GamePhase::Playing;
+                self.sync_kickoff_masks();
+            }
+        }
+
+        match self.phase {
+            GamePhase::Playing => {
+                // Check goal-line crossings (full ball past goal line within goal mouth)
+                let goal_x = self.config.pitch_half_width + self.ball.radius;
+                let in_goal_mouth = self.ball.pos.y.abs() <= self.config.goal_half_height;
+                if in_goal_mouth && self.ball.pos.x < -goal_x {
+                    // Ball entered Red's goal (left) -> Blue scores
+                    self.scores[1] = self.scores[1].saturating_add(1);
+                    self.next_kickoff_team = Team::Red;
+                    self.enter_goal_or_finish();
+                } else if in_goal_mouth && self.ball.pos.x > goal_x {
+                    // Ball entered Blue's goal (right) -> Red scores
+                    self.scores[0] = self.scores[0].saturating_add(1);
+                    self.next_kickoff_team = Team::Blue;
+                    self.enter_goal_or_finish();
+                } else if self.config.match_duration_ticks > 0
+                    && self.tick >= self.config.match_duration_ticks
+                {
+                    self.phase = GamePhase::Finished;
+                }
+            }
+            GamePhase::KickoffRed | GamePhase::KickoffBlue => {
+                if self.config.match_duration_ticks > 0
+                    && self.tick >= self.config.match_duration_ticks
+                {
+                    self.phase = GamePhase::Finished;
+                }
+            }
+            GamePhase::GoalScored => {
+                if self.goal_reset_timer > 0 {
+                    self.goal_reset_timer -= 1;
+                }
+                if self.goal_reset_timer == 0 {
+                    if self.config.match_duration_ticks > 0
+                        && self.tick >= self.config.match_duration_ticks
+                    {
+                        self.phase = GamePhase::Finished;
+                    } else {
+                        self.reset_positions_for_kickoff(self.next_kickoff_team);
+                    }
+                }
+            }
+            GamePhase::Finished => {}
+        }
+    }
+
+    fn enter_goal_or_finish(&mut self) {
+        if self.config.score_limit > 0
+            && (self.scores[0] >= self.config.score_limit
+                || self.scores[1] >= self.config.score_limit)
+        {
+            self.phase = GamePhase::Finished;
+            self.sync_kickoff_masks();
+        } else {
+            self.phase = GamePhase::GoalScored;
+            self.goal_reset_timer = self.config.goal_reset_ticks;
+            self.sync_kickoff_masks();
+        }
+    }
+
+    /// Produces a sanitized, read-only observation snapshot for bots, RL, or rendering.
+    pub fn observe(&self) -> ObservationSnapshot {
+        let mut players = [PlayerObservation {
+            id: 0,
+            team: Team::Red,
+            x: 0.0,
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            radius: self.config.player_radius,
+            is_kicking: false,
+            kick_cooldown: 0,
+            kick_flash: 0,
+        }; MAX_PLAYERS];
+
+        for (i, slot) in players.iter_mut().enumerate().take(self.active_players) {
+            let p = &self.players[i];
+            *slot = PlayerObservation {
+                id: i as u8,
+                team: self.player_team(i),
+                x: p.pos.x,
+                y: p.pos.y,
+                vx: p.vel.x,
+                vy: p.vel.y,
+                radius: p.radius,
+                is_kicking: self.is_kicking[i],
+                kick_cooldown: self.kick_cooldowns[i],
+                kick_flash: self.kick_flash[i],
+            };
+        }
+
+        let time_remaining_ticks = self.config.match_duration_ticks.saturating_sub(self.tick);
+
+        ObservationSnapshot {
+            tick: self.tick,
+            time_remaining_ticks,
+            phase: self.phase,
+            scores: self.scores,
+            pitch_half_width: self.config.pitch_half_width,
+            pitch_half_height: self.config.pitch_half_height,
+            outer_half_width: self.config.outer_half_width,
+            outer_half_height: self.config.outer_half_height,
+            goal_half_height: self.config.goal_half_height,
+            goal_depth: self.config.goal_depth,
+            kickoff_radius: self.config.kickoff_radius,
+            ball: EntityObservation {
+                x: self.ball.pos.x,
+                y: self.ball.pos.y,
+                vx: self.ball.vel.x,
+                vy: self.ball.vel.y,
+                radius: self.ball.radius,
+            },
+            active_players: self.active_players,
+            players,
+        }
+    }
+
+    /// Computes a deterministic 64-bit FNV-1a hash of the dynamic simulation state.
+    pub fn state_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mix = |hash: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *hash ^= b as u64;
+                *hash = hash.wrapping_mul(0x100000001b3);
+            }
+        };
+        let canon_f32 = |v: f32| -> u32 {
+            if v == 0.0 {
+                0.0_f32.to_bits()
+            } else {
+                v.to_bits()
+            }
+        };
+
+        mix(&mut h, &self.tick.to_le_bytes());
+        mix(
+            &mut h,
+            &[
+                self.phase as u8,
+                self.scores[0],
+                self.scores[1],
+                self.next_kickoff_team as u8,
+                match self.last_touch_team {
+                    None => 255,
+                    Some(Team::Red) => 0,
+                    Some(Team::Blue) => 1,
+                },
+            ],
+        );
+        mix(&mut h, &self.goal_reset_timer.to_le_bytes());
+        mix(&mut h, &canon_f32(self.ball.pos.x).to_le_bytes());
+        mix(&mut h, &canon_f32(self.ball.pos.y).to_le_bytes());
+        mix(&mut h, &canon_f32(self.ball.vel.x).to_le_bytes());
+        mix(&mut h, &canon_f32(self.ball.vel.y).to_le_bytes());
+
+        for i in 0..self.active_players {
+            let p = &self.players[i];
+            mix(&mut h, &canon_f32(p.pos.x).to_le_bytes());
+            mix(&mut h, &canon_f32(p.pos.y).to_le_bytes());
+            mix(&mut h, &canon_f32(p.vel.x).to_le_bytes());
+            mix(&mut h, &canon_f32(p.vel.y).to_le_bytes());
+            mix(
+                &mut h,
+                &[
+                    self.kick_cooldowns[i],
+                    self.prev_kick_pressed[i] as u8,
+                    self.kick_armed[i] as u8,
+                    self.is_kicking[i] as u8,
+                    self.kick_flash[i],
+                ],
+            );
+        }
+
+        h
+    }
+
+    /// Serializes dynamic match state to a compact little-endian byte buffer (for keyframes / rollback).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(160);
+        buf.extend_from_slice(&SNAPSHOT_MAGIC);
+        buf.extend_from_slice(&self.seed.to_le_bytes());
+        buf.push(self.team_size as u8);
+        buf.extend_from_slice(&self.tick.to_le_bytes());
+        buf.push(self.phase as u8);
+        buf.push(self.scores[0]);
+        buf.push(self.scores[1]);
+        buf.extend_from_slice(&self.goal_reset_timer.to_le_bytes());
+        buf.push(self.next_kickoff_team as u8);
+        buf.push(match self.last_touch_team {
+            None => 255,
+            Some(Team::Red) => 0,
+            Some(Team::Blue) => 1,
+        });
+
+        let write_vec = |b: &mut Vec<u8>, v: Vec2| {
+            b.extend_from_slice(&v.x.to_le_bytes());
+            b.extend_from_slice(&v.y.to_le_bytes());
+        };
+
+        write_vec(&mut buf, self.ball.pos);
+        write_vec(&mut buf, self.ball.vel);
+
+        for i in 0..MAX_PLAYERS {
+            write_vec(&mut buf, self.players[i].pos);
+            write_vec(&mut buf, self.players[i].vel);
+            buf.push(self.kick_cooldowns[i]);
+            buf.push(self.prev_kick_pressed[i] as u8);
+            buf.push(self.kick_armed[i] as u8);
+            buf.push(self.is_kicking[i] as u8);
+            buf.push(self.kick_flash[i]);
+        }
+
+        buf
+    }
+
+    /// Restores dynamic match state from a buffer produced by `to_bytes()`.
+    pub fn load_bytes(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        let mut offset = 0usize;
+        let read_slice = |off: &mut usize, len: usize| -> Result<&[u8], &'static str> {
+            if *off + len > bytes.len() {
+                return Err("snapshot buffer truncated");
+            }
+            let s = &bytes[*off..*off + len];
+            *off += len;
+            Ok(s)
+        };
+
+        let magic = read_slice(&mut offset, 4)?;
+        if magic != SNAPSHOT_MAGIC {
+            return Err("invalid snapshot magic");
+        }
+
+        let seed = u64::from_le_bytes(read_slice(&mut offset, 8)?.try_into().unwrap());
+        let raw_team_size = read_slice(&mut offset, 1)?[0] as usize;
+        if !(1..=MAX_PLAYERS / 2).contains(&raw_team_size) {
+            return Err("invalid team size");
+        }
+        let team_size = raw_team_size;
+        let tick = u32::from_le_bytes(read_slice(&mut offset, 4)?.try_into().unwrap());
+        let phase = match read_slice(&mut offset, 1)?[0] {
+            0 => GamePhase::KickoffRed,
+            1 => GamePhase::KickoffBlue,
+            2 => GamePhase::Playing,
+            3 => GamePhase::GoalScored,
+            4 => GamePhase::Finished,
+            _ => return Err("invalid game phase"),
+        };
+        let s0 = read_slice(&mut offset, 1)?[0];
+        let s1 = read_slice(&mut offset, 1)?[0];
+        let goal_reset_timer = u16::from_le_bytes(read_slice(&mut offset, 2)?.try_into().unwrap());
+        let next_kickoff_team = match read_slice(&mut offset, 1)?[0] {
+            0 => Team::Red,
+            1 => Team::Blue,
+            _ => return Err("invalid kickoff team"),
+        };
+        let last_touch_team = match read_slice(&mut offset, 1)?[0] {
+            0 => Some(Team::Red),
+            1 => Some(Team::Blue),
+            255 => None,
+            _ => return Err("invalid last touch team"),
+        };
+
+        let read_f32 = |off: &mut usize| -> Result<f32, &'static str> {
+            let s = read_slice(off, 4)?;
+            Ok(f32::from_le_bytes(s.try_into().unwrap()))
+        };
+
+        let ball_pos = Vec2::new(read_f32(&mut offset)?, read_f32(&mut offset)?);
+        let ball_vel = Vec2::new(read_f32(&mut offset)?, read_f32(&mut offset)?);
+
+        let mut p_pos = [Vec2::ZERO; MAX_PLAYERS];
+        let mut p_vel = [Vec2::ZERO; MAX_PLAYERS];
+        let mut kick_cooldowns = [0u8; MAX_PLAYERS];
+        let mut prev_kick_pressed = [false; MAX_PLAYERS];
+        let mut kick_armed = [false; MAX_PLAYERS];
+        let mut is_kicking = [false; MAX_PLAYERS];
+        let mut kick_flash = [0u8; MAX_PLAYERS];
+
+        for i in 0..MAX_PLAYERS {
+            p_pos[i] = Vec2::new(read_f32(&mut offset)?, read_f32(&mut offset)?);
+            p_vel[i] = Vec2::new(read_f32(&mut offset)?, read_f32(&mut offset)?);
+            let flags = read_slice(&mut offset, 5)?;
+            kick_cooldowns[i] = flags[0];
+            prev_kick_pressed[i] = flags[1] != 0;
+            kick_armed[i] = flags[2] != 0;
+            is_kicking[i] = flags[3] != 0;
+            kick_flash[i] = flags[4];
+        }
+
+        // Apply parsed values
+        self.seed = seed;
+        self.team_size = team_size;
+        self.active_players = team_size * 2;
+        self.tick = tick;
+        self.phase = phase;
+        self.scores = [s0, s1];
+        self.goal_reset_timer = goal_reset_timer;
+        self.next_kickoff_team = next_kickoff_team;
+        self.last_touch_team = last_touch_team;
+
+        self.ball = Self::make_ball(&self.config);
+        self.ball.pos = ball_pos;
+        self.ball.vel = ball_vel;
+
+        let mask = Self::player_collision_mask(self.phase);
+        for i in 0..MAX_PLAYERS {
+            if i < self.active_players {
+                let team = self.player_team(i);
+                let c_group = if team == Team::Red {
+                    collision_flags::RED
+                } else {
+                    collision_flags::BLUE
+                };
+                self.players[i] = Disk {
+                    pos: p_pos[i],
+                    vel: p_vel[i],
+                    radius: self.config.player_radius,
+                    inv_mass: self.config.player_inv_mass,
+                    damping: self.config.player_damping,
+                    b_coef: self.config.player_b_coef,
+                    c_group,
+                    c_mask: mask,
+                };
+            } else {
+                self.players[i] = Disk::default();
+            }
+        }
+        self.kick_cooldowns = kick_cooldowns;
+        self.prev_kick_pressed = prev_kick_pressed;
+        self.kick_armed = kick_armed;
+        self.is_kicking = is_kicking;
+        self.kick_flash = kick_flash;
+
+        Ok(())
+    }
+}

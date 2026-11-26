@@ -1,0 +1,351 @@
+//! Stadium configuration, HaxBall presets (`Classic` & `Big`), and static geometry construction.
+
+use crate::math::Vec2;
+use crate::types::{collision_flags, ArcGeometry, Disk, Plane, Segment};
+
+/// Tunable physics and pitch parameters for a HaxBall stadium.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StadiumConfig {
+    /// Half-width of the playable pitch (goal lines at `x = ±pitch_half_width`).
+    pub pitch_half_width: f32,
+    /// Half-height of the playable pitch (sidelines at `y = ±pitch_half_height`).
+    pub pitch_half_height: f32,
+    /// Half-width of outer player boundary planes.
+    pub outer_half_width: f32,
+    /// Half-height of outer player boundary planes.
+    pub outer_half_height: f32,
+    /// Half-height of each goal opening (`y` in `[-goal_half_height, +goal_half_height]`).
+    pub goal_half_height: f32,
+    /// Depth of the goal net behind the goal line.
+    pub goal_depth: f32,
+    /// Radius of the center kickoff circle.
+    pub kickoff_radius: f32,
+    /// Radius of goalposts (static anchor discs at goal corners).
+    pub goalpost_radius: f32,
+
+    // Player physics
+    pub player_radius: f32,
+    pub player_inv_mass: f32,
+    pub player_damping: f32,
+    pub player_b_coef: f32,
+    pub player_accel: f32,
+    pub kicking_accel: f32,
+    pub kicking_damping: f32,
+    pub kick_strength: f32,
+    pub kick_margin: f32,
+    pub kick_cooldown_ticks: u8,
+
+    // Ball physics
+    pub ball_radius: f32,
+    pub ball_inv_mass: f32,
+    pub ball_damping: f32,
+    pub ball_b_coef: f32,
+
+    // Solver & rules
+    pub collision_iterations: u8,
+    pub goal_reset_ticks: u16,
+    pub match_duration_ticks: u32,
+    pub score_limit: u8,
+}
+
+impl StadiumConfig {
+    /// Classic HaxBall 1v1 / 2v2 dimensions and physics constants.
+    pub const fn classic() -> Self {
+        Self {
+            pitch_half_width: 370.0,
+            pitch_half_height: 170.0,
+            outer_half_width: 420.0,
+            outer_half_height: 200.0,
+            goal_half_height: 64.0,
+            goal_depth: 30.0,
+            kickoff_radius: 75.0,
+            goalpost_radius: 8.0,
+
+            player_radius: 15.0,
+            player_inv_mass: 0.5,
+            player_damping: 0.96,
+            player_b_coef: 0.5,
+            player_accel: 0.1,
+            kicking_accel: 0.07,
+            kicking_damping: 0.96,
+            kick_strength: 5.0,
+            kick_margin: 4.0,
+            kick_cooldown_ticks: 12,
+
+            ball_radius: 10.0,
+            ball_inv_mass: 1.0,
+            ball_damping: 0.99,
+            ball_b_coef: 0.5,
+
+            collision_iterations: 3,
+            goal_reset_ticks: 120,       // 2 seconds at 60Hz
+            match_duration_ticks: 10800, // 3 minutes at 60Hz
+            score_limit: 3,
+        }
+    }
+
+    /// Larger HaxBall pitch suited for 2v2 play.
+    pub const fn big() -> Self {
+        Self {
+            pitch_half_width: 550.0,
+            pitch_half_height: 240.0,
+            outer_half_width: 600.0,
+            outer_half_height: 270.0,
+            goal_half_height: 80.0,
+            goal_depth: 35.0,
+            kickoff_radius: 80.0,
+            goalpost_radius: 8.0,
+            ..Self::classic()
+        }
+    }
+
+    /// Look up a stadium preset by name (`"classic"` or `"big"`).
+    pub fn from_preset(name: &str) -> Self {
+        match name {
+            "big" | "Big" | "BIG" => Self::big(),
+            _ => Self::classic(),
+        }
+    }
+}
+
+impl Default for StadiumConfig {
+    fn default() -> Self {
+        Self::classic()
+    }
+}
+
+/// Fixed-capacity static geometry generated from a `StadiumConfig`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StadiumGeometry {
+    /// Four static goalpost anchor discs (`inv_mass = 0`).
+    pub goalposts: [Disk; 4],
+    /// Pitch walls (ball-only), goal nets (ball + players), and kickoff barriers.
+    pub segments: [Segment; 16],
+    /// Outer arena planes bounding players and ball.
+    pub planes: [Plane; 4],
+}
+
+impl StadiumGeometry {
+    pub fn from_config(cfg: &StadiumConfig) -> Self {
+        let pw = cfg.pitch_half_width;
+        let ph = cfg.pitch_half_height;
+        let ow = cfg.outer_half_width;
+        let oh = cfg.outer_half_height;
+        let gh = cfg.goal_half_height;
+        let gd = cfg.goal_depth;
+        let kr = cfg.kickoff_radius;
+
+        let make_post = |x: f32, y: f32| Disk {
+            pos: Vec2::new(x, y),
+            vel: Vec2::ZERO,
+            radius: cfg.goalpost_radius,
+            inv_mass: 0.0,
+            damping: 1.0,
+            b_coef: 0.5,
+            c_group: collision_flags::WALL,
+            c_mask: collision_flags::BALL | collision_flags::RED | collision_flags::BLUE,
+        };
+
+        let goalposts = [
+            make_post(-pw, -gh),
+            make_post(-pw, gh),
+            make_post(pw, -gh),
+            make_post(pw, gh),
+        ];
+
+        let ball_wall_mask = collision_flags::BALL;
+        let net_mask = collision_flags::BALL | collision_flags::RED | collision_flags::BLUE;
+        let ko_mask = collision_flags::RED | collision_flags::BLUE;
+
+        let segments = [
+            // --- Ball-only pitch boundary walls (players can step slightly onto the apron) ---
+            // 0: Top sideline
+            Segment::straight(
+                Vec2::new(-pw, -ph),
+                Vec2::new(pw, -ph),
+                1.0,
+                collision_flags::WALL,
+                ball_wall_mask,
+            ),
+            // 1: Bottom sideline
+            Segment::straight(
+                Vec2::new(-pw, ph),
+                Vec2::new(pw, ph),
+                1.0,
+                collision_flags::WALL,
+                ball_wall_mask,
+            ),
+            // 2: Left endline (above goal)
+            Segment::straight(
+                Vec2::new(-pw, -ph),
+                Vec2::new(-pw, -gh),
+                1.0,
+                collision_flags::WALL,
+                ball_wall_mask,
+            ),
+            // 3: Left endline (below goal)
+            Segment::straight(
+                Vec2::new(-pw, gh),
+                Vec2::new(-pw, ph),
+                1.0,
+                collision_flags::WALL,
+                ball_wall_mask,
+            ),
+            // 4: Right endline (above goal)
+            Segment::straight(
+                Vec2::new(pw, -ph),
+                Vec2::new(pw, -gh),
+                1.0,
+                collision_flags::WALL,
+                ball_wall_mask,
+            ),
+            // 5: Right endline (below goal)
+            Segment::straight(
+                Vec2::new(pw, gh),
+                Vec2::new(pw, ph),
+                1.0,
+                collision_flags::WALL,
+                ball_wall_mask,
+            ),
+            // --- Left goal net (low restitution so ball settles in net) ---
+            // 6: Left net top
+            Segment::straight(
+                Vec2::new(-pw, -gh),
+                Vec2::new(-pw - gd, -gh),
+                0.1,
+                collision_flags::WALL,
+                net_mask,
+            ),
+            // 7: Left net back
+            Segment::straight(
+                Vec2::new(-pw - gd, -gh),
+                Vec2::new(-pw - gd, gh),
+                0.1,
+                collision_flags::WALL,
+                net_mask,
+            ),
+            // 8: Left net bottom
+            Segment::straight(
+                Vec2::new(-pw - gd, gh),
+                Vec2::new(-pw, gh),
+                0.1,
+                collision_flags::WALL,
+                net_mask,
+            ),
+            // --- Right goal net ---
+            // 9: Right net top
+            Segment::straight(
+                Vec2::new(pw, -gh),
+                Vec2::new(pw + gd, -gh),
+                0.1,
+                collision_flags::WALL,
+                net_mask,
+            ),
+            // 10: Right net back
+            Segment::straight(
+                Vec2::new(pw + gd, -gh),
+                Vec2::new(pw + gd, gh),
+                0.1,
+                collision_flags::WALL,
+                net_mask,
+            ),
+            // 11: Right net bottom
+            Segment::straight(
+                Vec2::new(pw + gd, gh),
+                Vec2::new(pw, gh),
+                0.1,
+                collision_flags::WALL,
+                net_mask,
+            ),
+            // --- Kickoff barriers ---
+            // 12: Top midline (active for both KickoffRed and KickoffBlue)
+            Segment::straight(
+                Vec2::new(0.0, -oh),
+                Vec2::new(0.0, -kr),
+                0.1,
+                collision_flags::RED_KO | collision_flags::BLUE_KO,
+                ko_mask,
+            ),
+            // 13: Bottom midline (active for both KickoffRed and KickoffBlue)
+            Segment::straight(
+                Vec2::new(0.0, kr),
+                Vec2::new(0.0, oh),
+                0.1,
+                collision_flags::RED_KO | collision_flags::BLUE_KO,
+                ko_mask,
+            ),
+            // 14: Right semicircle of center circle (active during KickoffRed so Red can enter center circle and Blue cannot)
+            Segment::circular_arc(
+                Vec2::new(0.0, -kr),
+                Vec2::new(0.0, kr),
+                ArcGeometry::from_endpoints(
+                    Vec2::new(0.0, -kr),
+                    Vec2::new(0.0, kr),
+                    Vec2::ZERO,
+                    kr,
+                    Vec2::new(kr, 0.0),
+                ),
+                0.1,
+                collision_flags::RED_KO,
+                ko_mask,
+            ),
+            // 15: Left semicircle of center circle (active during KickoffBlue so Blue can enter center circle and Red cannot)
+            Segment::circular_arc(
+                Vec2::new(0.0, -kr),
+                Vec2::new(0.0, kr),
+                ArcGeometry::from_endpoints(
+                    Vec2::new(0.0, -kr),
+                    Vec2::new(0.0, kr),
+                    Vec2::ZERO,
+                    kr,
+                    Vec2::new(-kr, 0.0),
+                ),
+                0.1,
+                collision_flags::BLUE_KO,
+                ko_mask,
+            ),
+        ];
+
+        // Outer boundary planes (valid region: dot(pos, normal) >= dist + radius)
+        let planes = [
+            // Left outer wall: x >= -ow + r
+            Plane {
+                normal: Vec2::new(1.0, 0.0),
+                dist: -ow,
+                b_coef: 0.1,
+                c_group: collision_flags::WALL,
+                c_mask: net_mask,
+            },
+            // Right outer wall: -x >= -ow + r  =>  x <= ow - r
+            Plane {
+                normal: Vec2::new(-1.0, 0.0),
+                dist: -ow,
+                b_coef: 0.1,
+                c_group: collision_flags::WALL,
+                c_mask: net_mask,
+            },
+            // Top outer wall: y >= -oh + r
+            Plane {
+                normal: Vec2::new(0.0, 1.0),
+                dist: -oh,
+                b_coef: 0.1,
+                c_group: collision_flags::WALL,
+                c_mask: net_mask,
+            },
+            // Bottom outer wall: -y >= -oh + r  =>  y <= oh - r
+            Plane {
+                normal: Vec2::new(0.0, -1.0),
+                dist: -oh,
+                b_coef: 0.1,
+                c_group: collision_flags::WALL,
+                c_mask: net_mask,
+            },
+        ];
+
+        Self {
+            goalposts,
+            segments,
+            planes,
+        }
+    }
+}

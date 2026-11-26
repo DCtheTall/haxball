@@ -1,0 +1,8 @@
+[package]
+name = "haxball-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic 2D circle-physics soccer engine inspired by HaxBall"
+
+[dependencies]

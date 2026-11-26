@@ -1,0 +1,20 @@
+# Rust
+/target
+Cargo.lock
+
+# Node / Web
+node_modules/
+web/dist/
+web/src/wasm-pkg/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.so
+*.pyd
+
+# Media / Replays
+*.mp4
+*.webm
+.DS_Store

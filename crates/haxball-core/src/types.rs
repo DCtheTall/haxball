@@ -1,0 +1,263 @@
+//! Core entity types, input bitmasks, collision groups, and game phases.
+
+use crate::math::{Vec2, INV_SQRT_2};
+
+/// Maximum number of players supported in fixed-size state arrays (up to 2v2).
+pub const MAX_PLAYERS: usize = 4;
+
+/// Collision group and mask bitflags matching HaxBall semantics.
+pub mod collision_flags {
+    pub const BALL: u32 = 1 << 0;
+    pub const RED: u32 = 1 << 1;
+    pub const BLUE: u32 = 1 << 2;
+    pub const RED_KO: u32 = 1 << 3;
+    pub const BLUE_KO: u32 = 1 << 4;
+    pub const WALL: u32 = 1 << 5;
+    pub const ALL: u32 = 0xFFFF_FFFF;
+
+    /// Returns true if two entities collide based on their group/mask bitflags.
+    #[inline]
+    pub const fn masks_collide(g1: u32, m1: u32, g2: u32, m2: u32) -> bool {
+        (g1 & m2) != 0 && (g2 & m1) != 0
+    }
+}
+
+/// 1-byte bitmask representing all possible player actions on a single tick.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlayerInput(pub u8);
+
+impl PlayerInput {
+    pub const NONE: u8 = 0;
+    pub const UP: u8 = 1 << 0;
+    pub const DOWN: u8 = 1 << 1;
+    pub const LEFT: u8 = 1 << 2;
+    pub const RIGHT: u8 = 1 << 3;
+    pub const KICK: u8 = 1 << 4;
+
+    #[inline]
+    pub const fn new(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    #[inline]
+    pub const fn has(self, flag: u8) -> bool {
+        (self.0 & flag) != 0
+    }
+
+    /// Computes normalized movement direction vector (Y-down screen coordinates: UP is -Y).
+    #[inline]
+    pub fn move_dir(self) -> Vec2 {
+        let mut x = 0.0_f32;
+        let mut y = 0.0_f32;
+
+        if self.has(Self::LEFT) {
+            x -= 1.0;
+        }
+        if self.has(Self::RIGHT) {
+            x += 1.0;
+        }
+        if self.has(Self::UP) {
+            y -= 1.0;
+        }
+        if self.has(Self::DOWN) {
+            y += 1.0;
+        }
+
+        if x != 0.0 && y != 0.0 {
+            Vec2::new(x * INV_SQRT_2, y * INV_SQRT_2)
+        } else {
+            Vec2::new(x, y)
+        }
+    }
+}
+
+/// Dynamic or static circular entity (players, ball, goalposts).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Disk {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub radius: f32,
+    pub inv_mass: f32,
+    pub damping: f32,
+    pub b_coef: f32,
+    pub c_group: u32,
+    pub c_mask: u32,
+}
+
+impl Default for Disk {
+    fn default() -> Self {
+        Self {
+            pos: Vec2::ZERO,
+            vel: Vec2::ZERO,
+            radius: 10.0,
+            inv_mass: 1.0,
+            damping: 0.99,
+            b_coef: 0.5,
+            c_group: 0,
+            c_mask: 0,
+        }
+    }
+}
+
+/// Precomputed circular arc geometry for trig-free deterministic runtime collision.
+///
+/// `u0` and `u1` are oriented such that any point `p` inside the arc angular wedge
+/// satisfies `cross(u0, p - center) >= 0.0 && cross(p - center, u1) >= 0.0` (for arc angle <= 180°).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcGeometry {
+    pub center: Vec2,
+    pub radius: f32,
+    /// Vector from `center` to the CCW-start endpoint.
+    pub u0: Vec2,
+    /// Vector from `center` to the CCW-end endpoint.
+    pub u1: Vec2,
+    /// Unit vector from `center` toward the midpoint of the arc (fallback when `p == center`).
+    pub mid_dir: Vec2,
+}
+
+impl ArcGeometry {
+    /// Constructs precomputed arc geometry from endpoints, center, radius, and a point on the bulge side.
+    pub fn from_endpoints(
+        v0: Vec2,
+        v1: Vec2,
+        center: Vec2,
+        radius: f32,
+        bulge_point: Vec2,
+    ) -> Self {
+        let mut u0 = v0 - center;
+        let mut u1 = v1 - center;
+        let bulge_vec = bulge_point - center;
+
+        // Orient (u0, u1) so that cross(u0, bulge_vec) >= 0 and cross(bulge_vec, u1) >= 0.
+        if u0.cross(bulge_vec) < 0.0 {
+            core::mem::swap(&mut u0, &mut u1);
+        }
+
+        let mid_dir = bulge_vec.normalize_or_zero();
+        Self {
+            center,
+            radius,
+            u0,
+            u1,
+            mid_dir,
+        }
+    }
+}
+
+/// Arena wall, goal net, or kickoff barrier segment (straight or circular arc).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Segment {
+    pub v0: Vec2,
+    pub v1: Vec2,
+    pub b_coef: f32,
+    pub c_group: u32,
+    pub c_mask: u32,
+    pub arc: Option<ArcGeometry>,
+}
+
+impl Segment {
+    /// Creates a straight collision segment.
+    pub const fn straight(v0: Vec2, v1: Vec2, b_coef: f32, c_group: u32, c_mask: u32) -> Self {
+        Self {
+            v0,
+            v1,
+            b_coef,
+            c_group,
+            c_mask,
+            arc: None,
+        }
+    }
+
+    /// Creates a circular arc segment from `v0` to `v1` using precomputed `ArcGeometry`.
+    pub const fn circular_arc(
+        v0: Vec2,
+        v1: Vec2,
+        arc: ArcGeometry,
+        b_coef: f32,
+        c_group: u32,
+        c_mask: u32,
+    ) -> Self {
+        Self {
+            v0,
+            v1,
+            b_coef,
+            c_group,
+            c_mask,
+            arc: Some(arc),
+        }
+    }
+}
+
+/// Infinite half-space boundary plane: valid region is `dot(pos, normal) >= dist + radius`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plane {
+    pub normal: Vec2,
+    pub dist: f32,
+    pub b_coef: f32,
+    pub c_group: u32,
+    pub c_mask: u32,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamePhase {
+    KickoffRed = 0,
+    KickoffBlue = 1,
+    Playing = 2,
+    GoalScored = 3,
+    Finished = 4,
+}
+
+/// Team identifier (0 = Red / Left, 1 = Blue / Right).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Team {
+    Red = 0,
+    Blue = 1,
+}
+
+/// Read-only observation of a single disc entity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntityObservation {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub radius: f32,
+}
+
+/// Read-only observation of a player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerObservation {
+    pub id: u8,
+    pub team: Team,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub radius: f32,
+    pub is_kicking: bool,
+    pub kick_cooldown: u8,
+    pub kick_flash: u8,
+}
+
+/// Sanitized read-only state snapshot exposed to bots, RL environments, and renderers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObservationSnapshot {
+    pub tick: u32,
+    pub time_remaining_ticks: u32,
+    pub phase: GamePhase,
+    pub scores: [u8; 2],
+    pub pitch_half_width: f32,
+    pub pitch_half_height: f32,
+    pub outer_half_width: f32,
+    pub outer_half_height: f32,
+    pub goal_half_height: f32,
+    pub goal_depth: f32,
+    pub kickoff_radius: f32,
+    pub ball: EntityObservation,
+    pub active_players: usize,
+    pub players: [PlayerObservation; MAX_PLAYERS],
+}
