@@ -1,0 +1,425 @@
+//! WebAssembly (`wasm-bindgen`) bindings for `haxball-core`.
+
+use haxball_core::{GamePhase, GameState, PlayerInput, StadiumConfig, Team, MAX_PLAYERS};
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::prelude::*;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsEntityObservation {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    radius: f32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsPlayerObservation {
+    id: u8,
+    team: u8,
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    radius: f32,
+    is_kicking: bool,
+    kick_cooldown: u8,
+    kick_flash: u8,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsPitchInfo {
+    width: f32,
+    height: f32,
+    outer_width: f32,
+    outer_height: f32,
+    goal_half_height: f32,
+    goal_depth: f32,
+    kickoff_radius: f32,
+    goalpost_radius: f32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsGameStateSnapshot {
+    tick: u32,
+    time_remaining_ticks: u32,
+    phase: &'static str,
+    scores: [u8; 2],
+    pitch: JsPitchInfo,
+    ball: JsEntityObservation,
+    players: Vec<JsPlayerObservation>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsPhysicsConfig {
+    pub pitch_half_width: f32,
+    pub pitch_half_height: f32,
+    pub outer_half_width: f32,
+    pub outer_half_height: f32,
+    pub goal_half_height: f32,
+    pub goal_depth: f32,
+    pub kickoff_radius: f32,
+    pub goalpost_radius: f32,
+    pub player_radius: f32,
+    pub player_inv_mass: f32,
+    pub player_damping: f32,
+    pub player_b_coef: f32,
+    pub player_accel: f32,
+    pub kicking_accel: f32,
+    pub kicking_damping: f32,
+    pub kick_strength: f32,
+    pub kick_margin: f32,
+    pub kick_cooldown_ticks: u8,
+    pub ball_radius: f32,
+    pub ball_inv_mass: f32,
+    pub ball_damping: f32,
+    pub ball_b_coef: f32,
+    pub collision_iterations: u8,
+    pub goal_reset_ticks: u16,
+    pub match_duration_ticks: u32,
+    pub score_limit: u8,
+}
+
+impl From<StadiumConfig> for JsPhysicsConfig {
+    fn from(c: StadiumConfig) -> Self {
+        Self {
+            pitch_half_width: c.pitch_half_width,
+            pitch_half_height: c.pitch_half_height,
+            outer_half_width: c.outer_half_width,
+            outer_half_height: c.outer_half_height,
+            goal_half_height: c.goal_half_height,
+            goal_depth: c.goal_depth,
+            kickoff_radius: c.kickoff_radius,
+            goalpost_radius: c.goalpost_radius,
+            player_radius: c.player_radius,
+            player_inv_mass: c.player_inv_mass,
+            player_damping: c.player_damping,
+            player_b_coef: c.player_b_coef,
+            player_accel: c.player_accel,
+            kicking_accel: c.kicking_accel,
+            kicking_damping: c.kicking_damping,
+            kick_strength: c.kick_strength,
+            kick_margin: c.kick_margin,
+            kick_cooldown_ticks: c.kick_cooldown_ticks,
+            ball_radius: c.ball_radius,
+            ball_inv_mass: c.ball_inv_mass,
+            ball_damping: c.ball_damping,
+            ball_b_coef: c.ball_b_coef,
+            collision_iterations: c.collision_iterations,
+            goal_reset_ticks: c.goal_reset_ticks,
+            match_duration_ticks: c.match_duration_ticks,
+            score_limit: c.score_limit,
+        }
+    }
+}
+
+impl JsPhysicsConfig {
+    fn try_into_stadium_config(self) -> Result<StadiumConfig, &'static str> {
+        let floats = [
+            self.pitch_half_width,
+            self.pitch_half_height,
+            self.outer_half_width,
+            self.outer_half_height,
+            self.goal_half_height,
+            self.goal_depth,
+            self.kickoff_radius,
+            self.goalpost_radius,
+            self.player_radius,
+            self.player_inv_mass,
+            self.player_damping,
+            self.player_b_coef,
+            self.player_accel,
+            self.kicking_accel,
+            self.kicking_damping,
+            self.kick_strength,
+            self.kick_margin,
+            self.ball_radius,
+            self.ball_inv_mass,
+            self.ball_damping,
+            self.ball_b_coef,
+        ];
+        if !floats.iter().all(|v| v.is_finite()) {
+            return Err("physics config contains non-finite float");
+        }
+        if self.pitch_half_width <= 50.0
+            || self.pitch_half_height <= 50.0
+            || self.outer_half_width < self.pitch_half_width + self.goal_depth
+            || self.outer_half_height < self.pitch_half_height
+            || self.goal_half_height <= 10.0
+            || self.goal_half_height >= self.pitch_half_height
+            || self.goal_depth <= 5.0
+            || self.kickoff_radius <= 10.0
+            || self.kickoff_radius >= self.pitch_half_height
+            || self.kickoff_radius >= self.pitch_half_width
+            || self.goalpost_radius < 1.0
+            || self.player_radius <= 1.0
+            || self.ball_radius <= 1.0
+            || self.player_inv_mass <= 0.0
+            || self.ball_inv_mass <= 0.0
+            || !(0.0..=1.0).contains(&self.player_damping)
+            || !(0.0..=1.0).contains(&self.kicking_damping)
+            || !(0.0..=1.0).contains(&self.ball_damping)
+            || !(0.0..=2.0).contains(&self.player_b_coef)
+            || !(0.0..=2.0).contains(&self.ball_b_coef)
+            || self.player_accel < 0.0
+            || self.kicking_accel < 0.0
+            || self.kick_strength < 0.0
+            || self.kick_margin < 0.0
+        {
+            return Err("physics config contains out-of-range values");
+        }
+
+        Ok(StadiumConfig {
+            pitch_half_width: self.pitch_half_width,
+            pitch_half_height: self.pitch_half_height,
+            outer_half_width: self.outer_half_width,
+            outer_half_height: self.outer_half_height,
+            goal_half_height: self.goal_half_height,
+            goal_depth: self.goal_depth,
+            kickoff_radius: self.kickoff_radius,
+            goalpost_radius: self.goalpost_radius,
+            player_radius: self.player_radius,
+            player_inv_mass: self.player_inv_mass,
+            player_damping: self.player_damping,
+            player_b_coef: self.player_b_coef,
+            player_accel: self.player_accel,
+            kicking_accel: self.kicking_accel,
+            kicking_damping: self.kicking_damping,
+            kick_strength: self.kick_strength,
+            kick_margin: self.kick_margin,
+            kick_cooldown_ticks: self.kick_cooldown_ticks,
+            ball_radius: self.ball_radius,
+            ball_inv_mass: self.ball_inv_mass,
+            ball_damping: self.ball_damping,
+            ball_b_coef: self.ball_b_coef,
+            collision_iterations: self.collision_iterations.clamp(1, 8),
+            goal_reset_ticks: self.goal_reset_ticks,
+            match_duration_ticks: self.match_duration_ticks,
+            score_limit: self.score_limit,
+        })
+    }
+}
+
+fn phase_str(phase: GamePhase) -> &'static str {
+    match phase {
+        GamePhase::KickoffRed => "KICKOFF_RED",
+        GamePhase::KickoffBlue => "KICKOFF_BLUE",
+        GamePhase::Playing => "PLAYING",
+        GamePhase::GoalScored => "GOAL_SCORED",
+        GamePhase::Finished => "FINISHED",
+    }
+}
+
+#[wasm_bindgen]
+pub struct WasmGameEngine {
+    state: GameState,
+}
+
+#[wasm_bindgen]
+impl WasmGameEngine {
+    /// Creates a new deterministic HaxBall match (`preset`: `"classic"` or `"big"`).
+    #[wasm_bindgen(constructor)]
+    pub fn new(seed: u64, team_size: usize, preset: &str) -> Self {
+        let cfg = StadiumConfig::from_preset(preset);
+        Self {
+            state: GameState::with_config(seed, team_size, cfg),
+        }
+    }
+
+    /// Resets the match to tick 0 with the given seed, team size, and stadium preset.
+    pub fn reset(&mut self, seed: u64, team_size: usize, preset: &str) {
+        let cfg = StadiumConfig::from_preset(preset);
+        self.state = GameState::with_config(seed, team_size, cfg);
+    }
+
+    /// Returns the number of active players (`2` for 1v1, `4` for 2v2).
+    pub fn active_players(&self) -> usize {
+        self.state.active_players
+    }
+
+    /// Advances the simulation by one 1/60s tick using a slice of 1-byte `PlayerInput` masks.
+    pub fn step(&mut self, inputs: &[u8]) {
+        let mut parsed = [PlayerInput::default(); MAX_PLAYERS];
+        let count = inputs.len().min(MAX_PLAYERS);
+        for i in 0..count {
+            parsed[i] = PlayerInput::new(inputs[i]);
+        }
+        self.state.step(&parsed[..self.state.active_players]);
+    }
+
+    /// Advances the simulation by `ticks` ticks from a flat input buffer of length `>= ticks * active_players`.
+    pub fn step_many(&mut self, flat_inputs: &[u8], ticks: u32) -> Result<(), JsValue> {
+        let stride = self.state.active_players;
+        let required = (ticks as usize)
+            .checked_mul(stride)
+            .ok_or_else(|| JsValue::from_str("tick count overflow"))?;
+        if flat_inputs.len() < required {
+            return Err(JsValue::from_str(
+                "flat_inputs buffer shorter than ticks * active_players",
+            ));
+        }
+
+        let mut parsed = [PlayerInput::default(); MAX_PLAYERS];
+        for t in 0..(ticks as usize) {
+            let base = t * stride;
+            for i in 0..stride {
+                parsed[i] = PlayerInput::new(flat_inputs[base + i]);
+            }
+            self.state.step(&parsed[..stride]);
+        }
+        Ok(())
+    }
+
+    /// Returns a read-only `GameStateSnapshot` JS object for bots and renderers.
+    pub fn get_snapshot(&self) -> Result<JsValue, JsValue> {
+        let obs = self.state.observe();
+        let players = obs.players[..obs.active_players]
+            .iter()
+            .map(|p| JsPlayerObservation {
+                id: p.id,
+                team: match p.team {
+                    Team::Red => 0,
+                    Team::Blue => 1,
+                },
+                x: p.x,
+                y: p.y,
+                vx: p.vx,
+                vy: p.vy,
+                radius: p.radius,
+                is_kicking: p.is_kicking,
+                kick_cooldown: p.kick_cooldown,
+                kick_flash: p.kick_flash,
+            })
+            .collect();
+
+        let snap = JsGameStateSnapshot {
+            tick: obs.tick,
+            time_remaining_ticks: obs.time_remaining_ticks,
+            phase: phase_str(obs.phase),
+            scores: obs.scores,
+            pitch: JsPitchInfo {
+                width: obs.pitch_half_width * 2.0,
+                height: obs.pitch_half_height * 2.0,
+                outer_width: obs.outer_half_width * 2.0,
+                outer_height: obs.outer_half_height * 2.0,
+                goal_half_height: obs.goal_half_height,
+                goal_depth: obs.goal_depth,
+                kickoff_radius: obs.kickoff_radius,
+                goalpost_radius: self.state.config.goalpost_radius,
+            },
+            ball: JsEntityObservation {
+                x: obs.ball.x,
+                y: obs.ball.y,
+                vx: obs.ball.vx,
+                vy: obs.ball.vy,
+                radius: obs.ball.radius,
+            },
+            players,
+        };
+
+        serde_wasm_bindgen::to_value(&snap)
+            .map_err(|e| JsValue::from_str(&format!("snapshot serialization failed: {e}")))
+    }
+
+    /// Returns the current `StadiumConfig` as a JS object.
+    pub fn get_physics_config(&self) -> Result<JsValue, JsValue> {
+        let cfg = JsPhysicsConfig::from(self.state.config);
+        serde_wasm_bindgen::to_value(&cfg)
+            .map_err(|e| JsValue::from_str(&format!("config serialization failed: {e}")))
+    }
+
+    /// Live-updates the stadium physics configuration without resetting scores.
+    pub fn update_physics_config(&mut self, config: JsValue) -> Result<(), JsValue> {
+        let js_cfg: JsPhysicsConfig = serde_wasm_bindgen::from_value(config)
+            .map_err(|e| JsValue::from_str(&format!("invalid physics config: {e}")))?;
+        let stadium_cfg = js_cfg
+            .try_into_stadium_config()
+            .map_err(JsValue::from_str)?;
+        self.state.apply_config(stadium_cfg);
+        Ok(())
+    }
+
+    /// Serializes dynamic simulation state to a compact byte array for keyframes/scrubbing.
+    pub fn save_state(&self) -> Vec<u8> {
+        self.state.to_bytes()
+    }
+
+    /// Restores dynamic simulation state from a byte array produced by `save_state()`.
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        self.state.load_bytes(bytes).map_err(JsValue::from_str)
+    }
+
+    /// Returns the 64-bit deterministic state hash formatted as a 16-char lowercase hex string.
+    pub fn state_hash_hex(&self) -> String {
+        format!("{:016x}", self.state.state_hash())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physics_config_roundtrip_classic_and_big() {
+        for preset in [StadiumConfig::classic(), StadiumConfig::big()] {
+            let js_cfg = JsPhysicsConfig::from(preset);
+            let parsed = js_cfg.try_into_stadium_config().unwrap();
+            assert_eq!(parsed, preset);
+        }
+    }
+
+    #[test]
+    fn physics_config_rejects_invalid_values() {
+        // NaN rejection
+        let mut nan_cfg = JsPhysicsConfig::from(StadiumConfig::classic());
+        nan_cfg.ball_damping = f32::NAN;
+        assert!(nan_cfg.try_into_stadium_config().is_err());
+
+        // outer_half_width cutting off goal net
+        let mut cut_net = JsPhysicsConfig::from(StadiumConfig::classic());
+        cut_net.outer_half_width = cut_net.pitch_half_width + cut_net.goal_depth - 1.0;
+        assert!(cut_net.try_into_stadium_config().is_err());
+
+        // kickoff_radius exceeding pitch height
+        let mut huge_ko = JsPhysicsConfig::from(StadiumConfig::classic());
+        huge_ko.kickoff_radius = huge_ko.pitch_half_height;
+        assert!(huge_ko.try_into_stadium_config().is_err());
+
+        // restitution upper bound
+        let mut extreme_bounce = JsPhysicsConfig::from(StadiumConfig::classic());
+        extreme_bounce.ball_b_coef = 2.5;
+        assert!(extreme_bounce.try_into_stadium_config().is_err());
+
+        // collision_iterations clamping
+        let mut clamp_iter = JsPhysicsConfig::from(StadiumConfig::classic());
+        clamp_iter.collision_iterations = 99;
+        let parsed = clamp_iter.try_into_stadium_config().unwrap();
+        assert_eq!(parsed.collision_iterations, 8);
+    }
+
+    #[test]
+    fn wasm_engine_native_methods_work_and_are_deterministic() {
+        let mut a = WasmGameEngine::new(99, 1, "classic");
+        let mut b = WasmGameEngine::new(99, 1, "classic");
+        assert_eq!(a.active_players(), 2);
+        assert_eq!(phase_str(GamePhase::KickoffRed), "KICKOFF_RED");
+
+        for _ in 0..30 {
+            a.step(&[PlayerInput::RIGHT, PlayerInput::LEFT]);
+            b.step(&[PlayerInput::RIGHT, PlayerInput::LEFT]);
+        }
+        assert_eq!(a.state_hash_hex(), b.state_hash_hex());
+        assert_eq!(a.state_hash_hex().len(), 16);
+
+        let snap = a.save_state();
+        assert!(!snap.is_empty());
+
+        a.reset(99, 2, "big");
+        assert_eq!(a.active_players(), 4);
+    }
+}

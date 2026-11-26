@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/haxball-core",
+    "crates/haxball-wasm",
 ]
 
 [workspace.package]
