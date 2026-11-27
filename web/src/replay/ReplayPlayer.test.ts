@@ -63,10 +63,18 @@ describe('ReplayPlayer helpers', () => {
     expect(decoded3v3.preset).toBe('big');
     expect(decoded3v3.rawInputs.length).toBe(12);
 
+    // 5v5 huge replay: 2 ticks * 10 players = 20 zero bytes
+    const valid5v5 = makeMinimalReplay({ teamSize: 5, stadiumPreset: 'huge' });
+    valid5v5.inputsB64 = btoa('\0'.repeat(20));
+    const decoded5v5 = validateAndDecodeReplay(valid5v5);
+    expect(decoded5v5.teamSize).toBe(5);
+    expect(decoded5v5.preset).toBe('huge');
+    expect(decoded5v5.rawInputs.length).toBe(20);
+
     expect(() => validateAndDecodeReplay(makeMinimalReplay({ version: 2 }))).toThrow(
       /Unsupported replay version/,
     );
-    expect(() => validateAndDecodeReplay(makeMinimalReplay({ teamSize: 4 }))).toThrow(
+    expect(() => validateAndDecodeReplay(makeMinimalReplay({ teamSize: 7 }))).toThrow(
       /Invalid teamSize/,
     );
     expect(() => validateAndDecodeReplay(makeMinimalReplay({ totalTicks: 10 }))).toThrow(

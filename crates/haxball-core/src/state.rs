@@ -12,7 +12,8 @@ const KICK_FLASH_TICKS: u8 = 8;
 const SNAPSHOT_MAGIC: [u8; 4] = *b"HXB1";
 const SNAPSHOT_HEADER_BYTES: usize = 40;
 const SNAPSHOT_PLAYER_BYTES: usize = 21;
-const LEGACY_SNAPSHOT_SLOTS: usize = 4;
+const LEGACY_SNAPSHOT_SLOTS_4: usize = 4;
+const LEGACY_SNAPSHOT_SLOTS_6: usize = 6;
 
 /// Complete deterministic match state.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,7 +40,7 @@ pub struct GameState {
 
 impl GameState {
     /// Creates a new match using the classic stadium preset.
-    /// `team_size` is clamped to `1..=3` (1v1, 2v2, or 3v3).
+    /// `team_size` is clamped to `1..=6` (1v1 through 6v6).
     pub fn new(seed: u64, team_size: usize) -> Self {
         Self::with_config(seed, team_size, StadiumConfig::classic())
     }
@@ -180,11 +181,53 @@ impl GameState {
             let (mut x, mut y) = match self.team_size {
                 1 => (side * spawn_x, 0.0),
                 2 => (side * spawn_x, if slot == 0 { -spread_y } else { spread_y }),
-                _ => match slot {
+                3 => match slot {
                     0 => (side * keeper_x, 0.0),
                     1 => (side * spawn_x, -spread_y),
                     _ => (side * spawn_x, spread_y),
                 },
+                4 => {
+                    let mid_x = (self.config.pitch_half_width * 0.52).clamp(min_x_abs, max_x_abs);
+                    let fwd_x = (self.config.pitch_half_width * 0.32).clamp(min_x_abs, max_x_abs);
+                    match slot {
+                        0 => (side * keeper_x, 0.0),
+                        1 => (side * mid_x, -spread_y),
+                        2 => (side * mid_x, spread_y),
+                        _ => (side * fwd_x, 0.0),
+                    }
+                }
+                5 => {
+                    // 1-2-2 formation: GK, 2 defenders/mids, 2 forwards
+                    let gk_x = (self.config.pitch_half_width * 0.78).clamp(min_x_abs, max_x_abs);
+                    let def_x = (self.config.pitch_half_width * 0.52).clamp(min_x_abs, max_x_abs);
+                    let fwd_x = (self.config.pitch_half_width * 0.30).clamp(min_x_abs, max_x_abs);
+                    let wide_y = (self.config.pitch_half_height * 0.45).min(max_y_abs);
+                    let narrow_y = (self.config.pitch_half_height * 0.30).min(max_y_abs);
+                    match slot {
+                        0 => (side * gk_x, 0.0),
+                        1 => (side * def_x, -wide_y),
+                        2 => (side * def_x, wide_y),
+                        3 => (side * fwd_x, -narrow_y),
+                        _ => (side * fwd_x, narrow_y),
+                    }
+                }
+                _ => {
+                    // 6v6: 1-2-2-1 formation
+                    let gk_x = (self.config.pitch_half_width * 0.80).clamp(min_x_abs, max_x_abs);
+                    let def_x = (self.config.pitch_half_width * 0.58).clamp(min_x_abs, max_x_abs);
+                    let mid_x = (self.config.pitch_half_width * 0.38).clamp(min_x_abs, max_x_abs);
+                    let fwd_x = (self.config.pitch_half_width * 0.24).clamp(min_x_abs, max_x_abs);
+                    let wide_y = (self.config.pitch_half_height * 0.48).min(max_y_abs);
+                    let mid_y = (self.config.pitch_half_height * 0.35).min(max_y_abs);
+                    match slot {
+                        0 => (side * gk_x, 0.0),
+                        1 => (side * def_x, -wide_y),
+                        2 => (side * def_x, wide_y),
+                        3 => (side * mid_x, -mid_y),
+                        4 => (side * mid_x, mid_y),
+                        _ => (side * fwd_x, 0.0),
+                    }
+                }
             };
 
             if jitter > 0.0 {
@@ -638,10 +681,14 @@ impl GameState {
         let remaining = bytes.len().saturating_sub(offset);
         let slots_in_snapshot = if remaining == MAX_PLAYERS * SNAPSHOT_PLAYER_BYTES {
             MAX_PLAYERS
-        } else if remaining == LEGACY_SNAPSHOT_SLOTS * SNAPSHOT_PLAYER_BYTES
-            && team_size * 2 <= LEGACY_SNAPSHOT_SLOTS
+        } else if remaining == LEGACY_SNAPSHOT_SLOTS_6 * SNAPSHOT_PLAYER_BYTES
+            && team_size * 2 <= LEGACY_SNAPSHOT_SLOTS_6
         {
-            LEGACY_SNAPSHOT_SLOTS
+            LEGACY_SNAPSHOT_SLOTS_6
+        } else if remaining == LEGACY_SNAPSHOT_SLOTS_4 * SNAPSHOT_PLAYER_BYTES
+            && team_size * 2 <= LEGACY_SNAPSHOT_SLOTS_4
+        {
+            LEGACY_SNAPSHOT_SLOTS_4
         } else {
             return Err("snapshot buffer length mismatch");
         };

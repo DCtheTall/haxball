@@ -37,8 +37,9 @@ fn normalize_preset(preset: &str) -> Result<String, String> {
     match preset.to_ascii_lowercase().as_str() {
         "classic" => Ok("classic".to_string()),
         "big" => Ok("big".to_string()),
+        "huge" => Ok("huge".to_string()),
         other => Err(format!(
-            "unknown --preset '{other}' (available: classic, big)"
+            "unknown --preset '{other}' (available: classic, big, huge)"
         )),
     }
 }
@@ -63,10 +64,10 @@ enum Commands {
         /// Blue team bot name (`idle`, `chaser`, `goalie`, `faulty`).
         #[arg(long, default_value = "goalie")]
         blue: String,
-        /// Players per team (1 for 1v1, 2 for 2v2, 3 for 3v3).
+        /// Players per team (1..=6, e.g. 1 for 1v1, 5 for 5v5).
         #[arg(long, default_value_t = 1)]
         team_size: usize,
-        /// Stadium preset (`classic` or `big`).
+        /// Stadium preset (`classic`, `big`, or `huge`).
         #[arg(long, default_value = "classic")]
         preset: String,
         /// Deterministic match seed.
@@ -93,10 +94,10 @@ enum Commands {
         /// Number of seeded matches per matchup pair (both sides played).
         #[arg(long, default_value_t = 3)]
         seeds: u64,
-        /// Players per team (1 for 1v1, 2 for 2v2, 3 for 3v3).
+        /// Players per team (1..=6, e.g. 1 for 1v1, 5 for 5v5).
         #[arg(long, default_value_t = 1)]
         team_size: usize,
-        /// Stadium preset (`classic` or `big`).
+        /// Stadium preset (`classic`, `big`, or `huge`).
         #[arg(long, default_value = "classic")]
         preset: String,
         /// Optional match duration in ticks.
@@ -162,10 +163,10 @@ enum Commands {
         /// Starting seed (matches use `seed..seed+matches`).
         #[arg(long, default_value_t = 1)]
         seed: u64,
-        /// Players per team (1 for 1v1, 2 for 2v2, 3 for 3v3).
+        /// Players per team (1..=6, e.g. 1 for 1v1, 5 for 5v5).
         #[arg(long, default_value_t = 1)]
         team_size: usize,
-        /// Stadium preset (`classic` or `big`).
+        /// Stadium preset (`classic`, `big`, or `huge`).
         #[arg(long, default_value = "classic")]
         preset: String,
         /// Optional match duration in ticks.
@@ -757,7 +758,7 @@ mod tests {
         assert!(verify_replay(&zero_team).is_err());
 
         let mut oversized_team = parsed.clone();
-        oversized_team.metadata.team_size = 4;
+        oversized_team.metadata.team_size = 7;
         assert!(verify_replay(&oversized_team).is_err());
 
         // Unsupported version rejected

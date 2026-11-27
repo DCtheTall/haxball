@@ -2,8 +2,8 @@
 
 use crate::math::{Vec2, INV_SQRT_2};
 
-/// Maximum number of players supported in fixed-size state arrays (up to 3v3).
-pub const MAX_PLAYERS: usize = 6;
+/// Maximum number of players supported in fixed-size state arrays (up to 6v6).
+pub const MAX_PLAYERS: usize = 12;
 
 /// Collision group and mask bitflags matching HaxBall semantics.
 pub mod collision_flags {

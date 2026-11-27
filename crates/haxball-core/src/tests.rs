@@ -303,12 +303,43 @@ fn snapshot_load_validates_errors_and_clears_inactive_slots() {
     assert_eq!(target.to_bytes(), valid_bytes);
     assert_eq!(target.state_hash(), s_1v1.state_hash());
 
-    // Verify backwards compatibility with legacy 4-slot HXB1 snapshots for <= 2v2
-    let legacy_bytes = &valid_bytes[..40 + 4 * 21];
-    let mut legacy_target = GameState::new(44, 3);
-    legacy_target.load_bytes(legacy_bytes).unwrap();
-    assert_eq!(legacy_target.active_players, 2);
-    assert_eq!(legacy_target.state_hash(), s_1v1.state_hash());
+    // Verify backwards compatibility with legacy 4-slot and 6-slot HXB1 snapshots
+    let legacy4_bytes = &valid_bytes[..40 + 4 * 21];
+    let mut legacy4_target = GameState::new(44, 3);
+    legacy4_target.load_bytes(legacy4_bytes).unwrap();
+    assert_eq!(legacy4_target.active_players, 2);
+    assert_eq!(legacy4_target.state_hash(), s_1v1.state_hash());
+
+    let s_3v3_leg = GameState::with_config(33, 3, StadiumConfig::big());
+    let snap_3v3_full = s_3v3_leg.to_bytes();
+    let legacy6_bytes = &snap_3v3_full[..40 + 6 * 21];
+    let mut legacy6_target = GameState::with_config(33, 5, StadiumConfig::big());
+    legacy6_target.load_bytes(legacy6_bytes).unwrap();
+    assert_eq!(legacy6_target.active_players, 6);
+    assert_eq!(legacy6_target.state_hash(), s_3v3_leg.state_hash());
+
+    // Verify 4v4, 5v5, and 6v6 spawn in-bounds and non-overlapping across presets
+    for (ts, cfg) in [
+        (4, StadiumConfig::big()),
+        (5, StadiumConfig::huge()),
+        (6, StadiumConfig::huge()),
+        (6, StadiumConfig::classic()),
+    ] {
+        let s = GameState::with_config(55, ts, cfg);
+        assert_eq!(s.active_players, ts * 2);
+        for i in 0..s.active_players {
+            let p = s.players[i];
+            assert!(p.pos.x.abs() + p.radius <= s.config.pitch_half_width);
+            assert!(p.pos.y.abs() + p.radius <= s.config.pitch_half_height);
+            for j in (i + 1)..s.active_players {
+                let d = (s.players[j].pos - p.pos).length();
+                assert!(
+                    d >= p.radius * 2.0,
+                    "{ts}v{ts} spawn overlap between {i} and {j}"
+                );
+            }
+        }
+    }
 
     // Verify 3v3 spawns 6 active players in-bounds, non-overlapping, and round-trips cleanly
     let mut s_3v3 = GameState::with_config(33, 3, StadiumConfig::big());
@@ -338,6 +369,24 @@ fn snapshot_load_validates_errors_and_clears_inactive_slots() {
     let mut restored_3v3 = GameState::with_config(33, 3, StadiumConfig::big());
     restored_3v3.load_bytes(&snap_3v3).unwrap();
     assert_eq!(restored_3v3.state_hash(), s_3v3.state_hash());
+
+    // Verify 5v5 on Huge preset spawns 10 non-overlapping in-bounds players and round-trips cleanly
+    let mut s_5v5 = GameState::with_config(55, 5, StadiumConfig::huge());
+    assert_eq!(s_5v5.active_players, 10);
+    for i in 0..10 {
+        let p = s_5v5.players[i];
+        assert!(p.pos.x.abs() + p.radius <= s_5v5.config.pitch_half_width);
+        assert!(p.pos.y.abs() + p.radius <= s_5v5.config.pitch_half_height);
+        for j in (i + 1)..10 {
+            let d = (s_5v5.players[j].pos - p.pos).length();
+            assert!(d >= p.radius * 2.0, "5v5 spawn overlap between {i} and {j}");
+        }
+    }
+    s_5v5.step(&[PlayerInput(PlayerInput::RIGHT); 10]);
+    let snap_5v5 = s_5v5.to_bytes();
+    let mut restored_5v5 = GameState::with_config(55, 5, StadiumConfig::huge());
+    restored_5v5.load_bytes(&snap_5v5).unwrap();
+    assert_eq!(restored_5v5.state_hash(), s_5v5.state_hash());
 }
 
 #[test]

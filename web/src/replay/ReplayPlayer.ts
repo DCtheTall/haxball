@@ -1,4 +1,4 @@
-import type { GameStateSnapshot, StadiumPreset } from '../engine/types';
+import type { GameStateSnapshot, StadiumPreset, TeamSize } from '../engine/types';
 import { HaxBallEngine } from '../engine/wasmLoader';
 import { REPLAY_FORMAT_VERSION, type ReplayFile } from './types';
 
@@ -42,7 +42,7 @@ export function validateAndDecodeReplay(replay: ReplayFile): {
   rawInputs: Uint8Array;
   keyframes: DecodedKeyframe[];
   preset: StadiumPreset;
-  teamSize: 1 | 2 | 3;
+  teamSize: TeamSize;
 } {
   if (!replay || typeof replay !== 'object' || !replay.metadata) {
     throw new Error('Invalid replay file: missing metadata');
@@ -51,8 +51,8 @@ export function validateAndDecodeReplay(replay: ReplayFile): {
   if (m.version !== REPLAY_FORMAT_VERSION) {
     throw new Error(`Unsupported replay version ${m.version} (expected ${REPLAY_FORMAT_VERSION})`);
   }
-  if (m.teamSize !== 1 && m.teamSize !== 2 && m.teamSize !== 3) {
-    throw new Error(`Invalid teamSize ${m.teamSize} (expected 1, 2, or 3)`);
+  if (!Number.isInteger(m.teamSize) || m.teamSize < 1 || m.teamSize > 6) {
+    throw new Error(`Invalid teamSize ${m.teamSize} (expected 1..6)`);
   }
   if (!Number.isInteger(m.totalTicks) || m.totalTicks < 0) {
     throw new Error(`Invalid totalTicks ${m.totalTicks}`);
@@ -83,14 +83,15 @@ export function validateAndDecodeReplay(replay: ReplayFile): {
     })
     .sort((a, b) => a.tick - b.tick);
 
+  const presetLower = String(m.stadiumPreset).toLowerCase();
   const preset: StadiumPreset =
-    String(m.stadiumPreset).toLowerCase() === 'big' ? 'big' : 'classic';
+    presetLower === 'huge' ? 'huge' : presetLower === 'big' ? 'big' : 'classic';
 
   return {
     rawInputs,
     keyframes,
     preset,
-    teamSize: m.teamSize,
+    teamSize: m.teamSize as TeamSize,
   };
 }
 
@@ -102,7 +103,7 @@ export class ReplayPlayer {
   private readonly keyframes: DecodedKeyframe[];
   private readonly stride: number;
   private readonly preset: StadiumPreset;
-  private readonly teamSize: 1 | 2 | 3;
+  private readonly teamSize: TeamSize;
   private currentTick = 0;
 
   private constructor(
@@ -111,7 +112,7 @@ export class ReplayPlayer {
     rawInputs: Uint8Array,
     keyframes: DecodedKeyframe[],
     preset: StadiumPreset,
-    teamSize: 1 | 2 | 3,
+    teamSize: TeamSize,
   ) {
     this.replay = replay;
     this.engine = engine;

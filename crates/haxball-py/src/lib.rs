@@ -141,9 +141,10 @@ impl VecHaxBallEnv {
         let normalized_preset = match preset.to_ascii_lowercase().as_str() {
             "classic" => "classic",
             "big" => "big",
+            "huge" => "huge",
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "unknown preset '{other}' (available: classic, big)"
+                    "unknown preset '{other}' (available: classic, big, huge)"
                 )));
             }
         };

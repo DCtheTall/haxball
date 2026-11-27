@@ -87,7 +87,7 @@ impl StadiumConfig {
         }
     }
 
-    /// Larger HaxBall pitch suited for 2v2 play.
+    /// Larger HaxBall pitch suited for 2v2 / 3v3 play.
     pub const fn big() -> Self {
         Self {
             pitch_half_width: 550.0,
@@ -102,10 +102,26 @@ impl StadiumConfig {
         }
     }
 
-    /// Look up a stadium preset by name (`"classic"` or `"big"`).
+    /// Huge HaxBall pitch suited for 4v4 / 5v5 / 6v6 play.
+    pub const fn huge() -> Self {
+        Self {
+            pitch_half_width: 750.0,
+            pitch_half_height: 320.0,
+            outer_half_width: 810.0,
+            outer_half_height: 360.0,
+            goal_half_height: 105.0,
+            goal_depth: 40.0,
+            kickoff_radius: 100.0,
+            goalpost_radius: 8.0,
+            ..Self::classic()
+        }
+    }
+
+    /// Look up a stadium preset by name (`"classic"`, `"big"`, or `"huge"`).
     pub fn from_preset(name: &str) -> Self {
         match name {
             "big" | "Big" | "BIG" => Self::big(),
+            "huge" | "Huge" | "HUGE" => Self::huge(),
             _ => Self::classic(),
         }
     }

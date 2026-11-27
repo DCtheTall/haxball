@@ -85,7 +85,7 @@ def test_invalid_arguments_raise_value_error() -> None:
     with pytest.raises(ValueError):
         haxball_py.VecHaxBallEnv(num_envs=0)
     with pytest.raises(ValueError):
-        haxball_py.VecHaxBallEnv(num_envs=2, team_size=4)
+        haxball_py.VecHaxBallEnv(num_envs=2, team_size=7)
     with pytest.raises(ValueError):
         haxball_py.VecHaxBallEnv(num_envs=2, preset="invalid")
 

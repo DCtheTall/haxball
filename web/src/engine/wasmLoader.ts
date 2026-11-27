@@ -1,5 +1,5 @@
 import initWasm, { WasmGameEngine } from '../wasm-pkg/haxball_wasm.js';
-import type { GameStateSnapshot, PhysicsConfig, StadiumPreset } from './types';
+import type { GameStateSnapshot, PhysicsConfig, StadiumPreset, TeamSize } from './types';
 
 let wasmInitPromise: Promise<unknown> | null = null;
 
@@ -22,7 +22,7 @@ export class HaxBallEngine {
 
   static async create(
     seed: number | bigint,
-    teamSize: 1 | 2 | 3,
+    teamSize: TeamSize,
     preset: StadiumPreset,
   ): Promise<HaxBallEngine> {
     await ensureWasmReady();
@@ -30,7 +30,7 @@ export class HaxBallEngine {
     return new HaxBallEngine(inner);
   }
 
-  reset(seed: number | bigint, teamSize: 1 | 2 | 3, preset: StadiumPreset): void {
+  reset(seed: number | bigint, teamSize: TeamSize, preset: StadiumPreset): void {
     this.inner.reset(BigInt(seed), teamSize, preset);
   }
 

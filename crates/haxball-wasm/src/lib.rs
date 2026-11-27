@@ -378,7 +378,11 @@ mod tests {
 
     #[test]
     fn physics_config_roundtrip_classic_and_big() {
-        for preset in [StadiumConfig::classic(), StadiumConfig::big()] {
+        for preset in [
+            StadiumConfig::classic(),
+            StadiumConfig::big(),
+            StadiumConfig::huge(),
+        ] {
             let js_cfg = JsPhysicsConfig::from(preset);
             let parsed = js_cfg.try_into_stadium_config().unwrap();
             assert_eq!(parsed, preset);

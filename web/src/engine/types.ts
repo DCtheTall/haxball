@@ -7,7 +7,8 @@ export const PlayerInputFlags = {
   KICK: 1 << 4,
 } as const;
 
-export type StadiumPreset = 'classic' | 'big';
+export type StadiumPreset = 'classic' | 'big' | 'huge';
+export type TeamSize = 1 | 2 | 3 | 4 | 5 | 6;
 
 export type GamePhase =
   | 'KICKOFF_RED'

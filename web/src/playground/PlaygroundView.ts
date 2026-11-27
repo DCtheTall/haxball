@@ -1,4 +1,4 @@
-import type { GameStateSnapshot, PhysicsConfig, StadiumPreset } from '../engine/types';
+import type { GameStateSnapshot, PhysicsConfig, StadiumPreset, TeamSize } from '../engine/types';
 import { HaxBallEngine } from '../engine/wasmLoader';
 import { CanvasRenderer } from '../render/CanvasRenderer';
 import { KeyboardInput } from './KeyboardInput';
@@ -45,7 +45,7 @@ export class PlaygroundView {
   private accumulatorMs = 0;
 
   private preset: StadiumPreset = 'classic';
-  private teamSize: 1 | 2 | 3 = 1;
+  private teamSize: TeamSize = 1;
   private paused = false;
   private showDebug = false;
   private destroyed = false;
@@ -158,6 +158,7 @@ export class PlaygroundView {
             <select id="select-preset">
               <option value="classic">Classic</option>
               <option value="big">Big</option>
+              <option value="huge">Huge</option>
             </select>
           </div>
 
@@ -167,6 +168,9 @@ export class PlaygroundView {
               <option value="1">1v1 (2 players)</option>
               <option value="2">2v2 (4 players)</option>
               <option value="3">3v3 (6 players)</option>
+              <option value="4">4v4 (8 players)</option>
+              <option value="5">5v5 (10 players)</option>
+              <option value="6">6v6 (12 players)</option>
             </select>
           </div>
 
@@ -241,14 +245,20 @@ export class PlaygroundView {
 
     const presetSelect = this.root.querySelector<HTMLSelectElement>('#select-preset')!;
     presetSelect.addEventListener('change', () => {
-      this.preset = presetSelect.value === 'big' ? 'big' : 'classic';
+      this.preset =
+        presetSelect.value === 'huge'
+          ? 'huge'
+          : presetSelect.value === 'big'
+            ? 'big'
+            : 'classic';
       presetSelect.blur();
       this.resetMatch(true);
     });
 
     const modeSelect = this.root.querySelector<HTMLSelectElement>('#select-mode')!;
     modeSelect.addEventListener('change', () => {
-      this.teamSize = modeSelect.value === '3' ? 3 : modeSelect.value === '2' ? 2 : 1;
+      const parsed = Number(modeSelect.value);
+      this.teamSize = (parsed >= 1 && parsed <= 6 ? parsed : 1) as TeamSize;
       modeSelect.blur();
       this.resetMatch(false);
     });
