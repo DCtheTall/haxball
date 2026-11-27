@@ -40,9 +40,11 @@ haxball/
 ├── bots/
 │   ├── python/            # Reference Python IPC bot
 │   ├── tournament_v0/     # 5v5 RL vs Heuristic bots & tournament_v0 README
-│   └── tournament_v1/     # 16-team AI-coached heuristic bots & tournament_v1 README
+│   ├── tournament_v1/     # 16-team AI-coached heuristic bots, postmortems & README
+│   └── tournament_v2/     # 8-team FIFA Group Stage + Knockout bots, postmortems & README
 └── scripts/
-    └── run_bracket_round.py  # Reusable single-elimination bracket runner (paired legs + tiebreakers)
+    ├── run_bracket_round.py  # Reusable single-elimination bracket runner (paired legs + tiebreakers)
+    └── run_v2_matchday.py    # FIFA Group Stage (2-half side-swapped matches) & Knockout runner
 ```
 
 ---
@@ -86,7 +88,7 @@ cargo test
 
 3. Open `http://127.0.0.1:5173/` in your browser:
    - **Playground tab**: Play locally (Red: `WASD` + `Space`/`X`, Blue: `Arrows` + `Enter`/`R-Shift`), switch stadium presets (`classic`, `big`, `huge`), or tweak live physics parameters.
-   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0` and `tournament_v1` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
+   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0`, `tournament_v1`, and `tournament_v2` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
 
 ---
 
@@ -227,3 +229,13 @@ A 16-team, 4-round single-elimination championship where 16 independent AI Head 
 - **Semifinalists**: `BayerWerkself13` (`team_13`) & `InterVelascoFS` (`team_10`).
 - **Championship Final (20 matches)**: **`AtleticoCholismo` `2W–18D–0L` (`2–0`)** over `BavariaSweeperFC` (`1–0` as Red, `1–0` as Blue). Across 56 total tournament matches, `AtleticoCholismo` conceded just **3 goals** (`0.054 GA/match`).
 - Full 16-team roster, bracket results, scouting adaptations, and round highlights: [`bots/tournament_v1/README.md`](bots/tournament_v1/README.md)
+
+### Tournament v2 — 8-Team FIFA Group Stage & Knockout Championship (`bots/tournament_v2/`)
+
+An 8-team championship featuring a **7-Matchday FIFA Group Stage** (each head-to-head playing `10` two-half 6-minute matches with halftime side-swaps and `--score-limit 0`, aggregated into `+3/+1/+0` FIFA points) followed by a **Top-4 Knockout** (`#1 vs #4`, `#2 vs #3`, and Championship Final). Coaches received 2× the `v1` budget (`20` searches / `400` pre-season halves; `2` searches / `40` halves after every Matchday and knockout round) with full access to `v0`/`v1` code, postmortems, and boss bots, and `0` IPC faults across all **624 official halves**.
+
+- **Champion**: **`HalfSpaceCityFC` (`team_01`)** — Guardiola / Arteta low-block destroyer & rebound-engineered positional play; won the Group Stage as **Seed #1** (`16` pts, `5W–1D–1L`, `+5 GD`), edged `AlbionBlitz FC` `5–4` in SF 1, and shut out `Atletico CortoMuso` **`1W–9D–0L` (`1–0`)** in the Final.
+- **Runner-Up**: **`Atletico CortoMuso` (`team_02`)** — Simeone / Allegri *Corto Muso* counter-block; finished Seed #3 (`11` pts) and beat Seed #2 `RealSpecialismo` `3–2` in a double sudden-death SF 2 tiebreaker.
+- **Semifinalists**: `RealSpecialismo` (`team_08`, Seed #2, league-best `+6 GD`) & `AlbionBlitz FC` (`team_03`, Seed #4, league-best `22 GF`).
+- **Notable Moment**: Last-place `BayerRheingold05` (`team_05`) shut out undefeated #1 `HalfSpaceCityFC` `4–0` in Matchday 4.
+- Full 8-team roster, FIFA table, matchday results, all 8 coach postmortems, and 2x-speed highlight MP4s: [`bots/tournament_v2/README.md`](bots/tournament_v2/README.md)
