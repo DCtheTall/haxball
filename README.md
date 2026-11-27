@@ -41,7 +41,8 @@ haxball/
 │   ├── python/            # Reference Python IPC bot
 │   ├── tournament_v0/     # 5v5 RL vs Heuristic bots & tournament_v0 README
 │   ├── tournament_v1/     # 16-team AI-coached heuristic bots, postmortems & README
-│   └── tournament_v2/     # 8-team FIFA Group Stage + Knockout bots, postmortems & README
+│   ├── tournament_v2/     # 8-team FIFA Group Stage + Knockout bots, postmortems & README
+│   └── tournament_v3/     # 8-team Stamina & Variable Kick Power bots, postmortems & README
 └── scripts/
     ├── run_bracket_round.py  # Reusable single-elimination bracket runner (paired legs + tiebreakers)
     └── run_v2_matchday.py    # FIFA Group Stage (2-half side-swapped matches) & Knockout runner
@@ -88,7 +89,7 @@ cargo test
 
 3. Open `http://127.0.0.1:5173/` in your browser:
    - **Playground tab**: Play locally (Red: `WASD` + `Space`/`X`, Blue: `Arrows` + `Enter`/`R-Shift`), switch stadium presets (`classic`, `big`, `huge`), or tweak live physics parameters.
-   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0`, `tournament_v1`, and `tournament_v2` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
+   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0`, `tournament_v1`, `tournament_v2`, and `tournament_v3` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
 
 ---
 
@@ -239,3 +240,13 @@ An 8-team championship featuring a **7-Matchday FIFA Group Stage** (each head-to
 - **Semifinalists**: `RealSpecialismo` (`team_08`, Seed #2, league-best `+6 GD`) & `AlbionBlitz FC` (`team_03`, Seed #4, league-best `22 GF`).
 - **Notable Moment**: Last-place `BayerRheingold05` (`team_05`) shut out undefeated #1 `HalfSpaceCityFC` `4–0` in Matchday 4.
 - Full 8-team roster, FIFA table, matchday results, all 8 coach postmortems, and 2x-speed highlight MP4s: [`bots/tournament_v2/README.md`](bots/tournament_v2/README.md)
+
+### Tournament v3 — 8-Team Stamina & Variable Kick Power Championship (`bots/tournament_v3/`)
+
+Same **7-Matchday FIFA Group Stage + Top-4 Knockout** structure as `v2`, played with **`--stamina-kick`** enabled (per-player stamina, `1.35×` sprint drain, `5.5×` standing active-rest recovery, fatigue curves, and 4-tier variable kick power: `SOFT`/`MEDIUM`/`STANDARD`/`POWER`) across **620 official halves** with **`0` IPC faults**.
+
+- **Champion**: **`RealChronosFC` (`team_08`)** — Sat 6th (`1–0–2`, `-4 GD`) after MD3, then used its 10% between-round adjustment windows to master all 4 kick tiers (`MEDIUM` cutbacks, `POWER` corner rockets, `SOFT` Mourinho corner-pins) and go **6 rounds unbeaten**, avenging both Group Stage losses by upsetting Seed #2 **`TikiTempoFC` (`3–1`)** in SF 2 and Seed #1 **`SegundoPaloFS` (`5–2`, `4W–5D–1L`)** in the Championship Final.
+- **Runner-Up**: **`SegundoPaloFS` (`team_04`)** — Dominant Seed #1 (`18` pts, `6W–0D–1L`, `26–10`, `+16 GD`) pioneering `MEDIUM`-pass stamina economy and active-rest parking; swept `Gegenblitz 03` `7–0` (`40/40` clean sheets) across MD2 + SF 1.
+- **Semifinalists**: `TikiTempoFC` (`team_01`, Seed #2, league-best `27 GF`, pioneered the `5–7%` sprint meta) & `Gegenblitz 03` (`team_03`, Seed #4, `11` pts).
+- **Notable Moment**: On Decision Day (MD7), `CortoMuso Scatto` (`team_02`) upset unbeaten #1 `TikiTempoFC` `4–2` (including a `3–0` half!) to force a 3-way tie at `11` points.
+- Full 8-team roster, FIFA table, matchday results, all 8 coach postmortems, stamina meta analysis, and 2x-speed highlight MP4s: [`bots/tournament_v3/README.md`](bots/tournament_v3/README.md)
