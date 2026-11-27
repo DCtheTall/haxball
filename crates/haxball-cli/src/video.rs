@@ -12,7 +12,7 @@ use haxball_core::{
 };
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, StrokeDash, Transform};
 
-use crate::replay::{ReplayFile, REPLAY_FORMAT_VERSION};
+use crate::replay::{sanitize_jitter, ReplayFile, REPLAY_FORMAT_VERSION};
 
 const MAX_TRAIL_POINTS: usize = 14;
 const HUD_HEIGHT: f32 = 52.0;
@@ -438,6 +438,7 @@ pub fn export_replay_to_mp4(
     let mut cfg = StadiumConfig::from_preset(&replay.metadata.stadium_preset);
     cfg.match_duration_ticks = replay.metadata.match_duration_ticks;
     cfg.score_limit = replay.metadata.score_limit;
+    cfg.kickoff_jitter = sanitize_jitter(replay.metadata.kickoff_jitter);
 
     let mut state = GameState::with_config(replay.metadata.seed, replay.metadata.team_size, cfg);
     let mut pixmap =

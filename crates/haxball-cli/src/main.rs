@@ -7,12 +7,18 @@ mod video;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use haxball_core::MAX_PLAYERS;
+use rayon::prelude::*;
+use serde::Serialize;
 
 use crate::bot::create_bot;
-use crate::replay::{run_match, verify_replay, MatchOptions, ReplayFile};
+use crate::replay::{
+    run_match, run_match_with_telemetry, verify_replay, MatchOptions, MatchTelemetry, ReplayFile,
+    SaveReplayPolicy,
+};
 use crate::video::export_replay_to_mp4;
 
 fn validate_team_size(team_size: usize) -> Result<usize, String> {
@@ -70,11 +76,14 @@ enum Commands {
         /// Optional score limit (default: preset 3; 0 = unlimited).
         #[arg(long)]
         score_limit: Option<u8>,
+        /// Optional deterministic kickoff jitter in world units (0..=40).
+        #[arg(long, default_value_t = 0.0)]
+        jitter: f32,
         /// Output path for `.replay.json`.
         #[arg(long, short = 'o')]
         out: PathBuf,
     },
-    /// Run a round-robin batch tournament across multiple bots and seeds.
+    /// Run a parallel round-robin batch tournament across multiple bots and seeds.
     Tournament {
         /// Comma-separated list of bot names.
         #[arg(long, value_delimiter = ',', default_values_t = vec!["idle".to_string(), "chaser".to_string(), "goalie".to_string()])]
@@ -94,9 +103,18 @@ enum Commands {
         /// Optional score limit.
         #[arg(long)]
         score_limit: Option<u8>,
+        /// Optional deterministic kickoff jitter in world units (0..=40).
+        #[arg(long, default_value_t = 0.0)]
+        jitter: f32,
         /// Directory to save `.replay.json` files (optional).
         #[arg(long)]
         out_dir: Option<PathBuf>,
+        /// Which replays to save when `--out-dir` is set (`none`, `losses`, `goals`, `all`).
+        #[arg(long, default_value = "all")]
+        save_replays: String,
+        /// Optional path to write structured JSON tournament & per-match telemetry.
+        #[arg(long)]
+        stats_out: Option<PathBuf>,
     },
     /// Re-simulate a `.replay.json` file and verify bit-exact state hash determinism.
     Verify {
@@ -121,7 +139,8 @@ enum Commands {
     },
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct BotStats {
     played: u32,
     wins: u32,
@@ -130,6 +149,26 @@ struct BotStats {
     goals_for: u32,
     goals_against: u32,
     faults: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TournamentReport {
+    total_matches: usize,
+    total_ticks: u64,
+    wall_ms: f64,
+    ticks_per_sec: f64,
+    standings: BTreeMap<String, BotStats>,
+    matches: Vec<MatchTelemetry>,
+}
+
+fn validate_jitter(jitter: f32) -> Result<f32, String> {
+    if !jitter.is_finite() || !(0.0..=40.0).contains(&jitter) {
+        return Err(format!(
+            "invalid --jitter {jitter} (must be finite in 0..=40)"
+        ));
+    }
+    Ok(jitter)
 }
 
 fn main() -> Result<(), String> {
@@ -144,10 +183,12 @@ fn main() -> Result<(), String> {
             seed,
             max_ticks,
             score_limit,
+            jitter,
             out,
         } => {
             let team_size = validate_team_size(team_size)?;
             let preset = normalize_preset(&preset)?;
+            let kickoff_jitter = validate_jitter(jitter)?;
             let mut red_bot = create_bot(&red)?;
             let mut blue_bot = create_bot(&blue)?;
             let opts = MatchOptions {
@@ -156,6 +197,7 @@ fn main() -> Result<(), String> {
                 preset,
                 max_ticks,
                 score_limit,
+                kickoff_jitter,
                 ..MatchOptions::default()
             };
 
@@ -192,7 +234,10 @@ fn main() -> Result<(), String> {
             preset,
             max_ticks,
             score_limit,
+            jitter,
             out_dir,
+            save_replays,
+            stats_out,
         } => {
             if bots.len() < 2 {
                 return Err("tournament requires at least 2 bots".to_string());
@@ -202,6 +247,8 @@ fn main() -> Result<(), String> {
             }
             let team_size = validate_team_size(team_size)?;
             let preset = normalize_preset(&preset)?;
+            let kickoff_jitter = validate_jitter(jitter)?;
+            let save_policy = SaveReplayPolicy::parse(&save_replays)?;
             for name in &bots {
                 create_bot(name)?;
             }
@@ -209,81 +256,108 @@ fn main() -> Result<(), String> {
                 fs::create_dir_all(dir).map_err(|e| format!("failed to create out_dir: {e}"))?;
             }
 
-            let mut standings: BTreeMap<String, BotStats> = BTreeMap::new();
-            let mut total_matches = 0u32;
-            let mut total_ticks = 0u64;
-            let mut total_ms = 0.0_f64;
-
+            let record_replays = out_dir.is_some() && save_policy != SaveReplayPolicy::None;
+            let mut schedule = Vec::new();
             for i in 0..bots.len() {
                 for j in 0..bots.len() {
                     if i == j {
                         continue;
                     }
                     for s in 1..=seeds {
-                        let mut red_bot = create_bot(&bots[i])?;
-                        let mut blue_bot = create_bot(&bots[j])?;
-                        let opts = MatchOptions {
-                            seed: s,
-                            team_size,
-                            preset: preset.clone(),
-                            max_ticks,
-                            score_limit,
-                            ..MatchOptions::default()
-                        };
-                        let replay = run_match(red_bot.as_mut(), blue_bot.as_mut(), &opts);
-                        let m = &replay.metadata;
-
-                        total_matches += 1;
-                        total_ticks += m.total_ticks as u64;
-                        total_ms += m.elapsed_ms;
-
-                        {
-                            let r = standings.entry(m.red_team.clone()).or_default();
-                            r.played += 1;
-                            r.goals_for += m.final_score[0] as u32;
-                            r.goals_against += m.final_score[1] as u32;
-                            r.faults += m.red_faults;
-                            if m.final_score[0] > m.final_score[1] {
-                                r.wins += 1;
-                            } else if m.final_score[0] < m.final_score[1] {
-                                r.losses += 1;
-                            } else {
-                                r.draws += 1;
-                            }
-                        }
-                        {
-                            let b = standings.entry(m.blue_team.clone()).or_default();
-                            b.played += 1;
-                            b.goals_for += m.final_score[1] as u32;
-                            b.goals_against += m.final_score[0] as u32;
-                            b.faults += m.blue_faults;
-                            if m.final_score[1] > m.final_score[0] {
-                                b.wins += 1;
-                            } else if m.final_score[1] < m.final_score[0] {
-                                b.losses += 1;
-                            } else {
-                                b.draws += 1;
-                            }
-                        }
-
-                        if let Some(ref dir) = out_dir {
-                            let file_name = format!(
-                                "{}_vs_{}_seed{}.replay.json",
-                                bots[i].to_ascii_lowercase(),
-                                bots[j].to_ascii_lowercase(),
-                                s
-                            );
-                            let path = dir.join(file_name);
-                            let json = serde_json::to_string(&replay)
-                                .map_err(|e| format!("failed to serialize replay: {e}"))?;
-                            fs::write(&path, json)
-                                .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
-                        }
+                        schedule.push((bots[i].clone(), bots[j].clone(), s));
                     }
                 }
             }
 
-            let mut rows: Vec<_> = standings.into_iter().collect();
+            let wall_start = Instant::now();
+            let results: Vec<(String, String, u64, crate::replay::MatchOutcome)> = schedule
+                .into_par_iter()
+                .map(|(red_name, blue_name, seed)| {
+                    let mut red_bot = create_bot(&red_name).expect("validated bot");
+                    let mut blue_bot = create_bot(&blue_name).expect("validated bot");
+                    let opts = MatchOptions {
+                        seed,
+                        team_size,
+                        preset: preset.clone(),
+                        max_ticks,
+                        score_limit,
+                        kickoff_jitter,
+                        record_replay: record_replays,
+                        ..MatchOptions::default()
+                    };
+                    let outcome =
+                        run_match_with_telemetry(red_bot.as_mut(), blue_bot.as_mut(), &opts);
+                    (red_name, blue_name, seed, outcome)
+                })
+                .collect();
+            let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
+
+            let mut standings: BTreeMap<String, BotStats> = BTreeMap::new();
+            let mut total_ticks = 0u64;
+            let mut all_telemetry = Vec::with_capacity(results.len());
+            let mut saved_count = 0usize;
+
+            for (red_arg, blue_arg, seed, outcome) in results {
+                let t = &outcome.telemetry;
+                total_ticks += u64::from(t.total_ticks);
+
+                {
+                    let r = standings.entry(t.red_team.clone()).or_default();
+                    r.played += 1;
+                    r.goals_for += u32::from(t.final_score[0]);
+                    r.goals_against += u32::from(t.final_score[1]);
+                    r.faults += t.red_faults;
+                    if t.final_score[0] > t.final_score[1] {
+                        r.wins += 1;
+                    } else if t.final_score[0] < t.final_score[1] {
+                        r.losses += 1;
+                    } else {
+                        r.draws += 1;
+                    }
+                }
+                {
+                    let b = standings.entry(t.blue_team.clone()).or_default();
+                    b.played += 1;
+                    b.goals_for += u32::from(t.final_score[1]);
+                    b.goals_against += u32::from(t.final_score[0]);
+                    b.faults += t.blue_faults;
+                    if t.final_score[1] > t.final_score[0] {
+                        b.wins += 1;
+                    } else if t.final_score[1] < t.final_score[0] {
+                        b.losses += 1;
+                    } else {
+                        b.draws += 1;
+                    }
+                }
+
+                if let (Some(ref dir), Some(ref replay)) = (&out_dir, &outcome.replay) {
+                    if save_policy.should_save(t.final_score) {
+                        let file_name = format!(
+                            "{}_vs_{}_seed{}.replay.json",
+                            red_arg.to_ascii_lowercase(),
+                            blue_arg.to_ascii_lowercase(),
+                            seed
+                        );
+                        let path = dir.join(file_name);
+                        let json = serde_json::to_string(replay)
+                            .map_err(|e| format!("failed to serialize replay: {e}"))?;
+                        fs::write(&path, json)
+                            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+                        saved_count += 1;
+                    }
+                }
+
+                all_telemetry.push(outcome.telemetry);
+            }
+
+            let total_matches = all_telemetry.len();
+            let ticks_per_sec = if wall_ms > 0.0 {
+                (total_ticks as f64) / (wall_ms / 1000.0)
+            } else {
+                0.0
+            };
+
+            let mut rows: Vec<_> = standings.iter().collect();
             rows.sort_by(|a, b| {
                 let pts_a = a.1.wins * 3 + a.1.draws;
                 let pts_b = b.1.wins * 3 + b.1.draws;
@@ -293,13 +367,8 @@ fn main() -> Result<(), String> {
             });
 
             println!(
-                "\nTournament Complete: {total_matches} matches, {total_ticks} ticks in {:.2} ms ({:.0} ticks/sec)",
-                total_ms,
-                if total_ms > 0.0 {
-                    (total_ticks as f64) / (total_ms / 1000.0)
-                } else {
-                    0.0
-                }
+                "\nTournament Complete (Rayon parallel): {total_matches} matches, {total_ticks} ticks in {:.2} ms ({:.0} ticks/sec)",
+                wall_ms, ticks_per_sec
             );
             println!(
                 "{:<14} {:>3} {:>3} {:>3} {:>3} {:>4} {:>4} {:>4} {:>4} {:>6}",
@@ -322,6 +391,31 @@ fn main() -> Result<(), String> {
                     pts,
                     st.faults
                 );
+            }
+            if let Some(ref dir) = out_dir {
+                println!("Saved {saved_count} replay(s) -> {}", dir.display());
+            }
+
+            if let Some(stats_path) = stats_out {
+                if let Some(parent) = stats_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("failed to create stats dir: {e}"))?;
+                    }
+                }
+                let report = TournamentReport {
+                    total_matches,
+                    total_ticks,
+                    wall_ms,
+                    ticks_per_sec,
+                    standings,
+                    matches: all_telemetry,
+                };
+                let json = serde_json::to_string_pretty(&report)
+                    .map_err(|e| format!("failed to serialize stats: {e}"))?;
+                fs::write(&stats_path, json)
+                    .map_err(|e| format!("failed to write stats file: {e}"))?;
+                println!("Saved telemetry -> {}", stats_path.display());
             }
         }
         Commands::Verify { replay } => {
@@ -384,13 +478,17 @@ mod tests {
             max_ticks: Some(3600),
             score_limit: Some(3),
             keyframe_interval: 60,
+            ..MatchOptions::default()
         };
-        let replay = run_match(&mut red, &mut blue, &opts);
+        let outcome = run_match_with_telemetry(&mut red, &mut blue, &opts);
+        let replay = outcome.replay.unwrap();
         assert!(
             replay.metadata.final_score[0] >= 1,
             "ChaserBot should score against IdleBot: {:?}",
             replay.metadata.final_score
         );
+        assert!(outcome.telemetry.red_kicks >= 1);
+        assert!(outcome.telemetry.red_possession_ticks > 0);
         assert_eq!(replay.metadata.red_faults, 0);
         assert_eq!(replay.metadata.blue_faults, 0);
         assert!(!replay.keyframes.is_empty());
@@ -408,6 +506,7 @@ mod tests {
             max_ticks: Some(120),
             score_limit: Some(3),
             keyframe_interval: 60,
+            ..MatchOptions::default()
         };
         let replay = run_match(&mut red, &mut blue, &opts);
         assert_eq!(replay.metadata.red_faults, 1);
@@ -427,6 +526,7 @@ mod tests {
             max_ticks: Some(120),
             score_limit: Some(3),
             keyframe_interval: 60,
+            ..MatchOptions::default()
         };
         let replay = run_match(&mut red, &mut blue, &opts);
 
@@ -483,6 +583,7 @@ mod tests {
             max_ticks: Some(10),
             score_limit: Some(3),
             keyframe_interval: 60,
+            ..MatchOptions::default()
         };
         let replay = run_match(&mut red, &mut blue, &opts);
         let dummy_out = PathBuf::from("/tmp/should_not_be_created.mp4");
@@ -512,6 +613,7 @@ mod tests {
             max_ticks: Some(600),
             score_limit: Some(3),
             keyframe_interval: 60,
+            ..MatchOptions::default()
         };
         let mut r1 = ChaserBot::new();
         let mut b1 = GoalieBot::new();
@@ -526,5 +628,89 @@ mod tests {
             rep2.metadata.final_state_hash
         );
         assert_eq!(rep1.inputs_b64, rep2.inputs_b64);
+    }
+
+    #[test]
+    fn save_replay_policy_and_jitter_validation_work() {
+        assert_eq!(
+            SaveReplayPolicy::parse("NONE").unwrap(),
+            SaveReplayPolicy::None
+        );
+        assert_eq!(
+            SaveReplayPolicy::parse("losses").unwrap(),
+            SaveReplayPolicy::Losses
+        );
+        assert_eq!(
+            SaveReplayPolicy::parse("Goals").unwrap(),
+            SaveReplayPolicy::Goals
+        );
+        assert_eq!(
+            SaveReplayPolicy::parse("all").unwrap(),
+            SaveReplayPolicy::All
+        );
+        assert!(SaveReplayPolicy::parse("unknown").is_err());
+
+        assert!(!SaveReplayPolicy::None.should_save([2, 1]));
+        assert!(SaveReplayPolicy::Losses.should_save([0, 1]));
+        assert!(!SaveReplayPolicy::Losses.should_save([1, 1]));
+        assert!(!SaveReplayPolicy::Losses.should_save([2, 0]));
+        assert!(!SaveReplayPolicy::Goals.should_save([0, 0]));
+        assert!(SaveReplayPolicy::Goals.should_save([1, 1]));
+        assert!(SaveReplayPolicy::All.should_save([0, 0]));
+
+        assert_eq!(validate_jitter(0.0).unwrap(), 0.0);
+        assert_eq!(validate_jitter(40.0).unwrap(), 40.0);
+        assert!(validate_jitter(-0.1).is_err());
+        assert!(validate_jitter(40.1).is_err());
+        assert!(validate_jitter(f32::NAN).is_err());
+        assert!(validate_jitter(f32::INFINITY).is_err());
+    }
+
+    #[test]
+    fn jitter_replay_verifies_and_record_replay_false_matches_hash() {
+        let opts_rec = MatchOptions {
+            seed: 77,
+            team_size: 2,
+            preset: "big".to_string(),
+            max_ticks: Some(300),
+            score_limit: Some(3),
+            kickoff_jitter: 10.0,
+            record_replay: true,
+            ..MatchOptions::default()
+        };
+        let mut r1 = GoalieBot::new();
+        let mut b1 = GoalieBot::new();
+        let out_rec = run_match_with_telemetry(&mut r1, &mut b1, &opts_rec);
+        let replay = out_rec.replay.unwrap();
+        verify_replay(&replay).unwrap();
+
+        // Tampering kickoff_jitter must fail verification
+        let mut tampered = replay.clone();
+        tampered.metadata.kickoff_jitter = 0.0;
+        assert!(verify_replay(&tampered).is_err());
+
+        // Legacy replay JSON without kickoffJitter defaults cleanly to 0.0
+        let mut v: serde_json::Value = serde_json::to_value(&replay).unwrap();
+        v["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("kickoffJitter");
+        let parsed_legacy: ReplayFile = serde_json::from_value(v).unwrap();
+        assert_eq!(parsed_legacy.metadata.kickoff_jitter, 0.0);
+
+        // record_replay: false produces no ReplayFile but identical hash & telemetry
+        let opts_norec = MatchOptions {
+            record_replay: false,
+            ..opts_rec
+        };
+        let mut r2 = GoalieBot::new();
+        let mut b2 = GoalieBot::new();
+        let out_norec = run_match_with_telemetry(&mut r2, &mut b2, &opts_norec);
+        assert!(out_norec.replay.is_none());
+        assert_eq!(
+            out_norec.telemetry.final_state_hash,
+            out_rec.telemetry.final_state_hash
+        );
+        assert_eq!(out_norec.telemetry.red_kicks, out_rec.telemetry.red_kicks);
     }
 }

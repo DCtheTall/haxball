@@ -1,11 +1,11 @@
-//! Headless match execution, panic isolation, and compact `.replay.json` serialization.
+//! Headless match execution, panic isolation, structured telemetry, and compact `.replay.json` serialization.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use haxball_core::{GamePhase, GameState, PlayerInput, StadiumConfig, MAX_PLAYERS};
+use haxball_core::{GamePhase, GameState, PlayerInput, StadiumConfig, Team, MAX_PLAYERS};
 use serde::{Deserialize, Serialize};
 
 use crate::bot::TeamController;
@@ -39,6 +39,8 @@ pub struct ReplayMetadata {
     pub team_size: usize,
     pub match_duration_ticks: u32,
     pub score_limit: u8,
+    #[serde(default)]
+    pub kickoff_jitter: f32,
     pub red_team: String,
     pub blue_team: String,
     pub final_score: [u8; 2],
@@ -61,6 +63,131 @@ pub struct ReplayFile {
     pub keyframes: Vec<ReplayKeyframe>,
 }
 
+/// Structured per-match telemetry for agent self-play evaluation and benchmarking.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchTelemetry {
+    pub seed: u64,
+    pub red_team: String,
+    pub blue_team: String,
+    pub final_score: [u8; 2],
+    pub total_ticks: u32,
+    pub red_possession_ticks: u32,
+    pub blue_possession_ticks: u32,
+    pub red_kicks: u32,
+    pub blue_kicks: u32,
+    pub red_half_ticks: u32,
+    pub blue_half_ticks: u32,
+    pub avg_ball_x: f64,
+    pub red_faults: u32,
+    pub blue_faults: u32,
+    pub elapsed_ms: f64,
+    pub final_state_hash: String,
+}
+
+/// Result of running a single headless match.
+#[derive(Clone, Debug)]
+pub struct MatchOutcome {
+    pub telemetry: MatchTelemetry,
+    pub replay: Option<ReplayFile>,
+}
+
+/// Controls which replays are persisted to disk during batch/self-play runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveReplayPolicy {
+    None,
+    Losses,
+    Goals,
+    All,
+}
+
+impl SaveReplayPolicy {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "none" => Ok(Self::None),
+            "losses" => Ok(Self::Losses),
+            "goals" => Ok(Self::Goals),
+            "all" => Ok(Self::All),
+            other => Err(format!(
+                "invalid --save-replays '{other}' (available: none, losses, goals, all)"
+            )),
+        }
+    }
+
+    /// Returns true if a replay with `final_score = [red, blue]` should be written.
+    pub fn should_save(self, final_score: [u8; 2]) -> bool {
+        match self {
+            Self::None => false,
+            Self::Losses => final_score[0] < final_score[1],
+            Self::Goals => final_score[0] > 0 || final_score[1] > 0,
+            Self::All => true,
+        }
+    }
+}
+
+/// Clamps finite jitter to `0.0..=40.0`, defaulting non-finite values (`NaN`/`Inf`) to `0.0`.
+#[inline]
+pub fn sanitize_jitter(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 40.0)
+    } else {
+        0.0
+    }
+}
+
+/// Incremental telemetry accumulator shared between in-process and batched-IPC runners.
+#[derive(Default)]
+pub struct TelemetryAccumulator {
+    pub playing_ticks: u32,
+    pub red_possession_ticks: u32,
+    pub blue_possession_ticks: u32,
+    pub red_kicks: u32,
+    pub blue_kicks: u32,
+    pub red_half_ticks: u32,
+    pub blue_half_ticks: u32,
+    pub sum_ball_x: f64,
+    pub prev_flash: [u8; MAX_PLAYERS],
+}
+
+impl TelemetryAccumulator {
+    pub fn observe_tick(&mut self, state: &GameState) {
+        if state.phase == GamePhase::Playing {
+            self.playing_ticks += 1;
+            match state.last_touch_team {
+                Some(Team::Red) => self.red_possession_ticks += 1,
+                Some(Team::Blue) => self.blue_possession_ticks += 1,
+                None => {}
+            }
+            if state.ball.pos.x < 0.0 {
+                self.red_half_ticks += 1;
+            } else if state.ball.pos.x > 0.0 {
+                self.blue_half_ticks += 1;
+            }
+            self.sum_ball_x += f64::from(state.ball.pos.x);
+        }
+
+        for i in 0..state.active_players {
+            // Detect rising edge of kick_flash (fires on the tick a kick impulse lands)
+            if state.kick_flash[i] > self.prev_flash[i] {
+                if state.player_team(i) == Team::Red {
+                    self.red_kicks += 1;
+                } else {
+                    self.blue_kicks += 1;
+                }
+            }
+            self.prev_flash[i] = state.kick_flash[i];
+        }
+    }
+
+    pub fn avg_ball_x(&self) -> f64 {
+        if self.playing_ticks > 0 {
+            self.sum_ball_x / f64::from(self.playing_ticks)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Configuration for running a headless match.
 #[derive(Clone, Debug)]
 pub struct MatchOptions {
@@ -69,7 +196,9 @@ pub struct MatchOptions {
     pub preset: String,
     pub max_ticks: Option<u32>,
     pub score_limit: Option<u8>,
+    pub kickoff_jitter: f32,
     pub keyframe_interval: u32,
+    pub record_replay: bool,
 }
 
 impl Default for MatchOptions {
@@ -80,18 +209,19 @@ impl Default for MatchOptions {
             preset: "classic".to_string(),
             max_ticks: None,
             score_limit: None,
+            kickoff_jitter: 0.0,
             keyframe_interval: DEFAULT_KEYFRAME_INTERVAL,
+            record_replay: true,
         }
     }
 }
 
-/// Runs a complete deterministic match between two Rust bots and returns a `ReplayFile`.
-/// Bot panics are caught per-tick and replaced with `PlayerInput::NONE` so tournaments never crash.
-pub fn run_match(
+/// Runs a complete deterministic match and returns both structured telemetry and an optional `ReplayFile`.
+pub fn run_match_with_telemetry(
     red_bot: &mut dyn TeamController,
     blue_bot: &mut dyn TeamController,
     opts: &MatchOptions,
-) -> ReplayFile {
+) -> MatchOutcome {
     let start = Instant::now();
     let mut cfg = StadiumConfig::from_preset(&opts.preset);
     if let Some(max_ticks) = opts.max_ticks {
@@ -100,6 +230,7 @@ pub fn run_match(
     if let Some(score_limit) = opts.score_limit {
         cfg.score_limit = score_limit;
     }
+    cfg.kickoff_jitter = sanitize_jitter(opts.kickoff_jitter);
 
     let mut state = GameState::with_config(opts.seed, opts.team_size, cfg);
     let team_size = state.team_size;
@@ -108,18 +239,10 @@ pub fn run_match(
     let mut red_faults = 0u32;
     let mut blue_faults = 0u32;
 
-    if catch_unwind(AssertUnwindSafe(|| {
-        red_bot.init(haxball_core::Team::Red, &cfg)
-    }))
-    .is_err()
-    {
+    if catch_unwind(AssertUnwindSafe(|| red_bot.init(Team::Red, &cfg))).is_err() {
         red_faults += 1;
     }
-    if catch_unwind(AssertUnwindSafe(|| {
-        blue_bot.init(haxball_core::Team::Blue, &cfg)
-    }))
-    .is_err()
-    {
+    if catch_unwind(AssertUnwindSafe(|| blue_bot.init(Team::Blue, &cfg))).is_err() {
         blue_faults += 1;
     }
 
@@ -128,15 +251,22 @@ pub fn run_match(
     } else {
         10800
     };
-    let mut raw_inputs = Vec::with_capacity(expected_ticks * active_players);
+    let mut raw_inputs = if opts.record_replay {
+        Vec::with_capacity(expected_ticks * active_players)
+    } else {
+        Vec::new()
+    };
     let mut keyframes = Vec::new();
     let mut goal_events = Vec::new();
+    let mut telemetry_acc = TelemetryAccumulator::default();
 
     let kf_interval = opts.keyframe_interval.max(1);
-    keyframes.push(ReplayKeyframe {
-        tick: 0,
-        state_b64: BASE64.encode(state.to_bytes()),
-    });
+    if opts.record_replay {
+        keyframes.push(ReplayKeyframe {
+            tick: 0,
+            state_b64: BASE64.encode(state.to_bytes()),
+        });
+    }
 
     let mut tick_inputs = [PlayerInput::default(); MAX_PLAYERS];
     let mut prev_scores = state.scores;
@@ -151,12 +281,10 @@ pub fn run_match(
     while state.phase != GamePhase::Finished && state.tick < hard_tick_cap {
         let obs = state.observe();
 
-        // Clear tick inputs
         for slot in tick_inputs.iter_mut().take(active_players) {
             *slot = PlayerInput::default();
         }
 
-        // Red team act (panic-isolated)
         let red_res = catch_unwind(AssertUnwindSafe(|| {
             red_bot.act(&obs, &mut tick_inputs[..team_size]);
         }));
@@ -167,7 +295,6 @@ pub fn run_match(
             }
         }
 
-        // Blue team act (panic-isolated)
         let blue_res = catch_unwind(AssertUnwindSafe(|| {
             blue_bot.act(&obs, &mut tick_inputs[team_size..active_players]);
         }));
@@ -178,11 +305,14 @@ pub fn run_match(
             }
         }
 
-        for inp in tick_inputs.iter().take(active_players) {
-            raw_inputs.push(inp.0);
+        if opts.record_replay {
+            for inp in tick_inputs.iter().take(active_players) {
+                raw_inputs.push(inp.0);
+            }
         }
 
         state.step(&tick_inputs[..active_players]);
+        telemetry_acc.observe_tick(&state);
 
         if state.scores[0] > prev_scores[0] {
             goal_events.push(GoalEvent {
@@ -200,7 +330,7 @@ pub fn run_match(
             prev_scores = state.scores;
         }
 
-        if state.tick.is_multiple_of(kf_interval) {
+        if opts.record_replay && state.tick.is_multiple_of(kf_interval) {
             keyframes.push(ReplayKeyframe {
                 tick: state.tick,
                 state_b64: BASE64.encode(state.to_bytes()),
@@ -209,30 +339,71 @@ pub fn run_match(
     }
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let metadata = ReplayMetadata {
-        version: REPLAY_FORMAT_VERSION,
+    let final_state_hash = format!("{:016x}", state.state_hash());
+    let red_team = red_bot.team_name().to_string();
+    let blue_team = blue_bot.team_name().to_string();
+
+    let telemetry = MatchTelemetry {
         seed: opts.seed,
-        stadium_preset: opts.preset.clone(),
-        team_size,
-        match_duration_ticks: cfg.match_duration_ticks,
-        score_limit: cfg.score_limit,
-        red_team: red_bot.team_name().to_string(),
-        blue_team: blue_bot.team_name().to_string(),
+        red_team: red_team.clone(),
+        blue_team: blue_team.clone(),
         final_score: state.scores,
         total_ticks: state.tick,
-        goal_events,
-        final_state_hash: format!("{:016x}", state.state_hash()),
-        keyframe_interval: kf_interval,
-        elapsed_ms,
+        red_possession_ticks: telemetry_acc.red_possession_ticks,
+        blue_possession_ticks: telemetry_acc.blue_possession_ticks,
+        red_kicks: telemetry_acc.red_kicks,
+        blue_kicks: telemetry_acc.blue_kicks,
+        red_half_ticks: telemetry_acc.red_half_ticks,
+        blue_half_ticks: telemetry_acc.blue_half_ticks,
+        avg_ball_x: telemetry_acc.avg_ball_x(),
         red_faults,
         blue_faults,
+        elapsed_ms,
+        final_state_hash: final_state_hash.clone(),
     };
 
-    ReplayFile {
-        metadata,
-        inputs_b64: BASE64.encode(&raw_inputs),
-        keyframes,
-    }
+    let replay = if opts.record_replay {
+        Some(ReplayFile {
+            metadata: ReplayMetadata {
+                version: REPLAY_FORMAT_VERSION,
+                seed: opts.seed,
+                stadium_preset: opts.preset.clone(),
+                team_size,
+                match_duration_ticks: cfg.match_duration_ticks,
+                score_limit: cfg.score_limit,
+                kickoff_jitter: cfg.kickoff_jitter,
+                red_team,
+                blue_team,
+                final_score: state.scores,
+                total_ticks: state.tick,
+                goal_events,
+                final_state_hash,
+                keyframe_interval: kf_interval,
+                elapsed_ms,
+                red_faults,
+                blue_faults,
+            },
+            inputs_b64: BASE64.encode(&raw_inputs),
+            keyframes,
+        })
+    } else {
+        None
+    };
+
+    MatchOutcome { telemetry, replay }
+}
+
+/// Convenience wrapper returning a recorded `ReplayFile`.
+pub fn run_match(
+    red_bot: &mut dyn TeamController,
+    blue_bot: &mut dyn TeamController,
+    opts: &MatchOptions,
+) -> ReplayFile {
+    let mut rec_opts = opts.clone();
+    rec_opts.record_replay = true;
+    run_match_with_telemetry(red_bot, blue_bot, &rec_opts)
+        .replay
+        .expect("record_replay=true always produces a ReplayFile")
 }
 
 /// Re-simulates a `ReplayFile` from tick 0 using its recorded input stream and verifies
@@ -270,6 +441,7 @@ pub fn verify_replay(replay: &ReplayFile) -> Result<String, String> {
     let mut cfg = StadiumConfig::from_preset(&replay.metadata.stadium_preset);
     cfg.match_duration_ticks = replay.metadata.match_duration_ticks;
     cfg.score_limit = replay.metadata.score_limit;
+    cfg.kickoff_jitter = sanitize_jitter(replay.metadata.kickoff_jitter);
 
     let mut state = GameState::with_config(replay.metadata.seed, replay.metadata.team_size, cfg);
     let mut tick_inputs = [PlayerInput::default(); MAX_PLAYERS];
