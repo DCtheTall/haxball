@@ -80,6 +80,7 @@ export interface PhysicsConfig {
   goalResetTicks: number;
   matchDurationTicks: number;
   scoreLimit: number;
+  kickoffJitter?: number;
 }
 
 export interface HaxBallTeamController {

@@ -126,11 +126,15 @@ export class ReplayPlayer {
     const { rawInputs, keyframes, preset, teamSize } = validateAndDecodeReplay(replay);
     const engine = await HaxBallEngine.create(replay.metadata.seed, teamSize, preset);
 
-    // Sync match duration & score limit so Wasm matches the Rust CLI's exact rules
+    // Sync match duration, score limit, and kickoff jitter so Wasm matches the Rust CLI's exact rules
     const cfg = engine.getPhysicsConfig();
     cfg.matchDurationTicks = replay.metadata.matchDurationTicks;
     cfg.scoreLimit = replay.metadata.scoreLimit;
+    cfg.kickoffJitter = replay.metadata.kickoffJitter ?? 0;
     engine.updatePhysicsConfig(cfg);
+    if (cfg.kickoffJitter > 0) {
+      engine.resetKickoff();
+    }
 
     return new ReplayPlayer(replay, engine, rawInputs, keyframes, preset, teamSize);
   }
@@ -185,7 +189,11 @@ export class ReplayPlayer {
       const cfg = this.engine.getPhysicsConfig();
       cfg.matchDurationTicks = this.replay.metadata.matchDurationTicks;
       cfg.scoreLimit = this.replay.metadata.scoreLimit;
+      cfg.kickoffJitter = this.replay.metadata.kickoffJitter ?? 0;
       this.engine.updatePhysicsConfig(cfg);
+      if (cfg.kickoffJitter > 0) {
+        this.engine.resetKickoff();
+      }
       this.currentTick = 0;
     }
 
@@ -205,7 +213,11 @@ export class ReplayPlayer {
     const cfg = this.engine.getPhysicsConfig();
     cfg.matchDurationTicks = this.replay.metadata.matchDurationTicks;
     cfg.scoreLimit = this.replay.metadata.scoreLimit;
+    cfg.kickoffJitter = this.replay.metadata.kickoffJitter ?? 0;
     this.engine.updatePhysicsConfig(cfg);
+    if (cfg.kickoffJitter > 0) {
+      this.engine.resetKickoff();
+    }
     if (this.totalTicks > 0) {
       this.engine.stepMany(this.rawInputs, this.totalTicks);
     }

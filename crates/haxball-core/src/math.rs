@@ -83,3 +83,21 @@ impl core::ops::Sub for Vec2 {
         }
     }
 }
+
+/// Deterministic `SplitMix64` mixing function (zero dependencies, bit-exact across platforms).
+#[inline]
+pub const fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// Maps a deterministic `(seed, salt)` pair to a uniform `f32` in `[-1.0, 1.0]`.
+#[inline]
+pub fn deterministic_signed_unit(seed: u64, salt: u64) -> f32 {
+    let h = splitmix64(seed ^ splitmix64(salt));
+    // Use top 24 bits for exact IEEE-754 f32 mantissa precision in [0, 1]
+    let unit = ((h >> 40) as f32) / ((1u32 << 24) as f32);
+    unit * 2.0 - 1.0
+}

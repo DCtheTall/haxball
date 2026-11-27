@@ -83,6 +83,8 @@ pub struct JsPhysicsConfig {
     pub goal_reset_ticks: u16,
     pub match_duration_ticks: u32,
     pub score_limit: u8,
+    #[serde(default)]
+    pub kickoff_jitter: f32,
 }
 
 impl From<StadiumConfig> for JsPhysicsConfig {
@@ -114,6 +116,7 @@ impl From<StadiumConfig> for JsPhysicsConfig {
             goal_reset_ticks: c.goal_reset_ticks,
             match_duration_ticks: c.match_duration_ticks,
             score_limit: c.score_limit,
+            kickoff_jitter: c.kickoff_jitter,
         }
     }
 }
@@ -142,6 +145,7 @@ impl JsPhysicsConfig {
             self.ball_inv_mass,
             self.ball_damping,
             self.ball_b_coef,
+            self.kickoff_jitter,
         ];
         if !floats.iter().all(|v| v.is_finite()) {
             return Err("physics config contains non-finite float");
@@ -170,6 +174,7 @@ impl JsPhysicsConfig {
             || self.kicking_accel < 0.0
             || self.kick_strength < 0.0
             || self.kick_margin < 0.0
+            || !(0.0..=40.0).contains(&self.kickoff_jitter)
         {
             return Err("physics config contains out-of-range values");
         }
@@ -201,6 +206,7 @@ impl JsPhysicsConfig {
             goal_reset_ticks: self.goal_reset_ticks,
             match_duration_ticks: self.match_duration_ticks,
             score_limit: self.score_limit,
+            kickoff_jitter: self.kickoff_jitter,
         })
     }
 }
@@ -235,6 +241,12 @@ impl WasmGameEngine {
     pub fn reset(&mut self, seed: u64, team_size: usize, preset: &str) {
         let cfg = StadiumConfig::from_preset(preset);
         self.state = GameState::with_config(seed, team_size, cfg);
+    }
+
+    /// Re-initializes tick 0 kickoff positions using the current `StadiumConfig` (e.g. after setting `kickoff_jitter`).
+    pub fn reset_kickoff(&mut self) {
+        self.state =
+            GameState::with_config(self.state.seed, self.state.team_size, self.state.config);
     }
 
     /// Returns the number of active players (`2` for 1v1, `4` for 2v2).

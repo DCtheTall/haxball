@@ -370,3 +370,35 @@ fn match_finishes_on_score_limit_and_duration_limit() {
     }
     assert_eq!(dur_state.phase, GamePhase::Finished);
 }
+
+#[test]
+fn kickoff_jitter_breaks_symmetry_deterministically_and_stays_in_bounds() {
+    let mut cfg = StadiumConfig::big();
+    cfg.kickoff_jitter = 12.0;
+
+    let s1 = GameState::with_config(101, 3, cfg);
+    let s2 = GameState::with_config(101, 3, cfg);
+    let s3 = GameState::with_config(202, 3, cfg);
+
+    assert_eq!(
+        s1.state_hash(),
+        s2.state_hash(),
+        "same seed must match bit-exact"
+    );
+    assert_ne!(
+        s1.state_hash(),
+        s3.state_hash(),
+        "different seeds should diverge"
+    );
+    assert_ne!(
+        s1.players[0].pos.y, s1.players[3].pos.y,
+        "jitter should break exact left-right symmetry"
+    );
+
+    for i in 0..6 {
+        let p = s1.players[i];
+        assert!(p.pos.x.abs() + p.radius <= cfg.pitch_half_width);
+        assert!(p.pos.y.abs() + p.radius <= cfg.pitch_half_height);
+        assert!(p.pos.x.abs() >= cfg.kickoff_radius + p.radius);
+    }
+}

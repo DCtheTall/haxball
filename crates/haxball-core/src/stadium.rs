@@ -46,6 +46,8 @@ pub struct StadiumConfig {
     pub goal_reset_ticks: u16,
     pub match_duration_ticks: u32,
     pub score_limit: u8,
+    /// Optional deterministic seed-driven spawn jitter (world units; `0.0` = exact symmetric kickoff).
+    pub kickoff_jitter: f32,
 }
 
 impl StadiumConfig {
@@ -81,6 +83,7 @@ impl StadiumConfig {
             goal_reset_ticks: 120,       // 2 seconds at 60Hz
             match_duration_ticks: 10800, // 3 minutes at 60Hz
             score_limit: 3,
+            kickoff_jitter: 0.0,
         }
     }
 

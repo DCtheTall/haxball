@@ -1,6 +1,6 @@
 //! Deterministic 60Hz `GameState`, 6-stage `step()` pipeline, observations, and binary snapshots.
 
-use crate::math::Vec2;
+use crate::math::{deterministic_signed_unit, Vec2};
 use crate::physics::{resolve_disc_disc, resolve_disc_plane, resolve_disc_segment};
 use crate::stadium::{StadiumConfig, StadiumGeometry};
 use crate::types::{
@@ -154,6 +154,20 @@ impl GameState {
         };
 
         let mask = Self::player_collision_mask(self.phase);
+        let jitter = self.config.kickoff_jitter.clamp(0.0, 40.0);
+        let kickoff_salt =
+            ((self.scores[0] as u64) << 48) | ((self.scores[1] as u64) << 40) | (self.tick as u64);
+
+        if jitter > 0.0 {
+            let ball_jy =
+                deterministic_signed_unit(self.seed, kickoff_salt ^ 0xB411) * (jitter * 0.25);
+            let max_ball_y = (self.config.kickoff_radius - self.config.ball_radius - 2.0).max(0.0);
+            self.ball.pos.y = ball_jy.clamp(-max_ball_y, max_ball_y);
+        }
+
+        let min_x_abs = self.config.kickoff_radius + self.config.player_radius + 4.0;
+        let max_x_abs = (self.config.pitch_half_width - self.config.player_radius).max(min_x_abs);
+        let max_y_abs = (self.config.pitch_half_height - self.config.player_radius).max(0.0);
 
         for i in 0..self.active_players {
             let team = self.player_team(i);
@@ -163,7 +177,7 @@ impl GameState {
                 i - self.team_size
             };
             let side = if team == Team::Red { -1.0_f32 } else { 1.0_f32 };
-            let (x, y) = match self.team_size {
+            let (mut x, mut y) = match self.team_size {
                 1 => (side * spawn_x, 0.0),
                 2 => (side * spawn_x, if slot == 0 { -spread_y } else { spread_y }),
                 _ => match slot {
@@ -172,6 +186,15 @@ impl GameState {
                     _ => (side * spawn_x, spread_y),
                 },
             };
+
+            if jitter > 0.0 {
+                let p_salt = kickoff_salt ^ ((i as u64 + 1) * 0x1000_0001);
+                let jx = deterministic_signed_unit(self.seed, p_salt) * jitter;
+                let jy = deterministic_signed_unit(self.seed, p_salt ^ 0x55AA_55AA) * jitter;
+                let abs_x = (x.abs() + jx).clamp(min_x_abs, max_x_abs);
+                x = side * abs_x;
+                y = (y + jy).clamp(-max_y_abs, max_y_abs);
+            }
 
             let c_group = if team == Team::Red {
                 collision_flags::RED

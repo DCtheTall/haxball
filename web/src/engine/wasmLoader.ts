@@ -34,6 +34,10 @@ export class HaxBallEngine {
     this.inner.reset(BigInt(seed), teamSize, preset);
   }
 
+  resetKickoff(): void {
+    this.inner.reset_kickoff();
+  }
+
   activePlayers(): number {
     return this.inner.active_players();
   }

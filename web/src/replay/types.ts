@@ -20,6 +20,7 @@ export interface ReplayMetadata {
   teamSize: number;
   matchDurationTicks: number;
   scoreLimit: number;
+  kickoffJitter?: number;
   redTeam: string;
   blueTeam: string;
   finalScore: [number, number];
