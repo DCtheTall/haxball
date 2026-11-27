@@ -10,8 +10,10 @@ use crate::types::{
 
 const KICK_FLASH_TICKS: u8 = 8;
 const SNAPSHOT_MAGIC: [u8; 4] = *b"HXB1";
+const SNAPSHOT_MAGIC_V2: [u8; 4] = *b"HXB2";
 const SNAPSHOT_HEADER_BYTES: usize = 40;
 const SNAPSHOT_PLAYER_BYTES: usize = 21;
+const SNAPSHOT_V2_PLAYER_BYTES: usize = 27;
 const LEGACY_SNAPSHOT_SLOTS_4: usize = 4;
 const LEGACY_SNAPSHOT_SLOTS_6: usize = 6;
 
@@ -33,6 +35,9 @@ pub struct GameState {
     pub kick_armed: [bool; MAX_PLAYERS],
     pub is_kicking: [bool; MAX_PLAYERS],
     pub kick_flash: [u8; MAX_PLAYERS],
+    pub stamina: [f32; MAX_PLAYERS],
+    pub kick_power_armed: [u8; MAX_PLAYERS],
+    pub last_kick_power: [u8; MAX_PLAYERS],
     pub goal_reset_timer: u16,
     pub next_kickoff_team: Team,
     pub last_touch_team: Option<Team>,
@@ -67,6 +72,9 @@ impl GameState {
             kick_armed: [false; MAX_PLAYERS],
             is_kicking: [false; MAX_PLAYERS],
             kick_flash: [0; MAX_PLAYERS],
+            stamina: [1.0; MAX_PLAYERS],
+            kick_power_armed: [0; MAX_PLAYERS],
+            last_kick_power: [0; MAX_PLAYERS],
             goal_reset_timer: 0,
             next_kickoff_team: Team::Red,
             last_touch_team: None,
@@ -92,6 +100,11 @@ impl GameState {
             self.players[i].inv_mass = config.player_inv_mass;
             self.players[i].damping = config.player_damping;
             self.players[i].b_coef = config.player_b_coef;
+        }
+        if !config.stamina_kick_enabled {
+            self.stamina = [1.0; MAX_PLAYERS];
+            self.kick_power_armed = [0; MAX_PLAYERS];
+            self.last_kick_power = [0; MAX_PLAYERS];
         }
     }
 
@@ -259,6 +272,14 @@ impl GameState {
             self.kick_armed[i] = false;
             self.is_kicking[i] = false;
             self.kick_flash[i] = 0;
+            self.kick_power_armed[i] = 0;
+            self.last_kick_power[i] = 0;
+            if self.tick == 0 || !self.config.stamina_kick_enabled {
+                self.stamina[i] = 1.0;
+            } else {
+                self.stamina[i] =
+                    (self.stamina[i] + self.config.goal_stamina_recovery).clamp(0.0, 1.0);
+            }
         }
     }
 
@@ -284,8 +305,13 @@ impl GameState {
             let kick_pressed = input.has(PlayerInput::KICK);
             if kick_pressed && !self.prev_kick_pressed[i] {
                 self.kick_armed[i] = true;
+                if self.config.stamina_kick_enabled {
+                    self.kick_power_armed[i] = input.kick_power_tier();
+                }
             } else if !kick_pressed {
                 self.kick_armed[i] = false;
+            } else if self.config.stamina_kick_enabled && self.kick_armed[i] {
+                self.kick_power_armed[i] = input.kick_power_tier();
             }
             self.prev_kick_pressed[i] = kick_pressed;
 
@@ -293,10 +319,37 @@ impl GameState {
             self.is_kicking[i] = kicking_now;
 
             let dir = input.move_dir();
-            let accel = if kicking_now {
+            let base_accel = if kicking_now {
                 self.config.kicking_accel
             } else {
                 self.config.player_accel
+            };
+            let accel = if self.config.stamina_kick_enabled {
+                let is_moving = dir.x != 0.0 || dir.y != 0.0;
+                let sprinting = is_moving
+                    && !kicking_now
+                    && input.is_sprinting()
+                    && self.stamina[i] > self.config.min_sprint_stamina;
+                if sprinting {
+                    self.stamina[i] =
+                        (self.stamina[i] - self.config.sprint_drain_per_tick).clamp(0.0, 1.0);
+                } else if is_moving {
+                    self.stamina[i] =
+                        (self.stamina[i] + self.config.move_stamina_delta_per_tick).clamp(0.0, 1.0);
+                } else if !kicking_now {
+                    self.stamina[i] =
+                        (self.stamina[i] + self.config.idle_regen_per_tick).clamp(0.0, 1.0);
+                }
+                let fatigue_mult = self.config.min_fatigue_accel_mult
+                    + (1.0 - self.config.min_fatigue_accel_mult) * self.stamina[i];
+                let sprint_mult = if sprinting {
+                    self.config.sprint_accel_mult
+                } else {
+                    1.0
+                };
+                base_accel * fatigue_mult * sprint_mult
+            } else {
+                base_accel
             };
             self.players[i].vel = self.players[i].vel + dir.scale(accel);
         }
@@ -317,7 +370,21 @@ impl GameState {
                     } else {
                         Vec2::new(1.0, 0.0)
                     };
-                    let impulse_mag = self.config.kick_strength * self.ball.inv_mass;
+                    let impulse_mag = if self.config.stamina_kick_enabled {
+                        let tier = (self.kick_power_armed[i] as usize).min(3);
+                        let kick_fatigue = self.config.min_fatigue_kick_mult
+                            + (1.0 - self.config.min_fatigue_kick_mult) * self.stamina[i];
+                        let mag = self.config.kick_strength
+                            * self.config.kick_power_mults[tier]
+                            * kick_fatigue
+                            * self.ball.inv_mass;
+                        self.stamina[i] = (self.stamina[i] - self.config.kick_stamina_costs[tier])
+                            .clamp(0.0, 1.0);
+                        self.last_kick_power[i] = tier as u8;
+                        mag
+                    } else {
+                        self.config.kick_strength * self.ball.inv_mass
+                    };
                     self.ball.vel = self.ball.vel + dir.scale(impulse_mag);
                     self.kick_cooldowns[i] = self.config.kick_cooldown_ticks;
                     self.kick_flash[i] = KICK_FLASH_TICKS;
@@ -472,6 +539,8 @@ impl GameState {
             is_kicking: false,
             kick_cooldown: 0,
             kick_flash: 0,
+            stamina: 1.0,
+            last_kick_power: 0,
         }; MAX_PLAYERS];
 
         for (i, slot) in players.iter_mut().enumerate().take(self.active_players) {
@@ -487,6 +556,8 @@ impl GameState {
                 is_kicking: self.is_kicking[i],
                 kick_cooldown: self.kick_cooldowns[i],
                 kick_flash: self.kick_flash[i],
+                stamina: self.stamina[i],
+                last_kick_power: self.last_kick_power[i],
             };
         }
 
@@ -570,6 +641,10 @@ impl GameState {
                     self.kick_flash[i],
                 ],
             );
+            if self.config.stamina_kick_enabled {
+                mix(&mut h, &canon_f32(self.stamina[i]).to_le_bytes());
+                mix(&mut h, &[self.kick_power_armed[i], self.last_kick_power[i]]);
+            }
         }
 
         h
@@ -577,9 +652,14 @@ impl GameState {
 
     /// Serializes dynamic match state to a compact little-endian byte buffer (for keyframes / rollback).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf =
-            Vec::with_capacity(SNAPSHOT_HEADER_BYTES + MAX_PLAYERS * SNAPSHOT_PLAYER_BYTES);
-        buf.extend_from_slice(&SNAPSHOT_MAGIC);
+        let v2 = self.config.stamina_kick_enabled;
+        let per_player = if v2 {
+            SNAPSHOT_V2_PLAYER_BYTES
+        } else {
+            SNAPSHOT_PLAYER_BYTES
+        };
+        let mut buf = Vec::with_capacity(SNAPSHOT_HEADER_BYTES + MAX_PLAYERS * per_player);
+        buf.extend_from_slice(if v2 { &SNAPSHOT_MAGIC_V2 } else { &SNAPSHOT_MAGIC });
         buf.extend_from_slice(&self.seed.to_le_bytes());
         buf.push(self.team_size as u8);
         buf.extend_from_slice(&self.tick.to_le_bytes());
@@ -610,6 +690,11 @@ impl GameState {
             buf.push(self.kick_armed[i] as u8);
             buf.push(self.is_kicking[i] as u8);
             buf.push(self.kick_flash[i]);
+            if v2 {
+                buf.extend_from_slice(&self.stamina[i].to_le_bytes());
+                buf.push(self.kick_power_armed[i]);
+                buf.push(self.last_kick_power[i]);
+            }
         }
 
         buf
@@ -628,9 +713,13 @@ impl GameState {
         };
 
         let magic = read_slice(&mut offset, 4)?;
-        if magic != SNAPSHOT_MAGIC {
+        let is_v2 = if magic == SNAPSHOT_MAGIC {
+            false
+        } else if magic == SNAPSHOT_MAGIC_V2 {
+            true
+        } else {
             return Err("invalid snapshot magic");
-        }
+        };
 
         let seed = u64::from_le_bytes(read_slice(&mut offset, 8)?.try_into().unwrap());
         let raw_team_size = read_slice(&mut offset, 1)?[0] as usize;
@@ -677,15 +766,25 @@ impl GameState {
         let mut kick_armed = [false; MAX_PLAYERS];
         let mut is_kicking = [false; MAX_PLAYERS];
         let mut kick_flash = [0u8; MAX_PLAYERS];
+        let mut stamina = [1.0_f32; MAX_PLAYERS];
+        let mut kick_power_armed = [0u8; MAX_PLAYERS];
+        let mut last_kick_power = [0u8; MAX_PLAYERS];
 
         let remaining = bytes.len().saturating_sub(offset);
-        let slots_in_snapshot = if remaining == MAX_PLAYERS * SNAPSHOT_PLAYER_BYTES {
+        let per_player = if is_v2 {
+            SNAPSHOT_V2_PLAYER_BYTES
+        } else {
+            SNAPSHOT_PLAYER_BYTES
+        };
+        let slots_in_snapshot = if remaining == MAX_PLAYERS * per_player {
             MAX_PLAYERS
-        } else if remaining == LEGACY_SNAPSHOT_SLOTS_6 * SNAPSHOT_PLAYER_BYTES
+        } else if !is_v2
+            && remaining == LEGACY_SNAPSHOT_SLOTS_6 * SNAPSHOT_PLAYER_BYTES
             && team_size * 2 <= LEGACY_SNAPSHOT_SLOTS_6
         {
             LEGACY_SNAPSHOT_SLOTS_6
-        } else if remaining == LEGACY_SNAPSHOT_SLOTS_4 * SNAPSHOT_PLAYER_BYTES
+        } else if !is_v2
+            && remaining == LEGACY_SNAPSHOT_SLOTS_4 * SNAPSHOT_PLAYER_BYTES
             && team_size * 2 <= LEGACY_SNAPSHOT_SLOTS_4
         {
             LEGACY_SNAPSHOT_SLOTS_4
@@ -702,6 +801,16 @@ impl GameState {
             kick_armed[i] = flags[2] != 0;
             is_kicking[i] = flags[3] != 0;
             kick_flash[i] = flags[4];
+            if is_v2 {
+                let raw_st = read_f32(&mut offset)?;
+                if !raw_st.is_finite() {
+                    return Err("snapshot contains non-finite stamina");
+                }
+                stamina[i] = raw_st.clamp(0.0, 1.0);
+                let extra = read_slice(&mut offset, 2)?;
+                kick_power_armed[i] = extra[0] & 0b11;
+                last_kick_power[i] = extra[1] & 0b11;
+            }
         }
 
         // Apply parsed values
@@ -747,6 +856,9 @@ impl GameState {
         self.kick_armed = kick_armed;
         self.is_kicking = is_kicking;
         self.kick_flash = kick_flash;
+        self.stamina = stamina;
+        self.kick_power_armed = kick_power_armed;
+        self.last_kick_power = last_kick_power;
 
         Ok(())
     }

@@ -82,6 +82,9 @@ enum Commands {
         /// Optional deterministic kickoff jitter in world units (0..=40).
         #[arg(long, default_value_t = 0.0)]
         jitter: f32,
+        /// Enable per-player stamina (sprint/fatigue) and 4-tier variable kick power.
+        #[arg(long, default_value_t = false)]
+        stamina_kick: bool,
         /// Output path for `.replay.json`.
         #[arg(long, short = 'o')]
         out: PathBuf,
@@ -109,6 +112,9 @@ enum Commands {
         /// Optional deterministic kickoff jitter in world units (0..=40).
         #[arg(long, default_value_t = 0.0)]
         jitter: f32,
+        /// Enable per-player stamina (sprint/fatigue) and 4-tier variable kick power.
+        #[arg(long, default_value_t = false)]
+        stamina_kick: bool,
         /// Directory to save `.replay.json` files (optional).
         #[arg(long)]
         out_dir: Option<PathBuf>,
@@ -178,6 +184,9 @@ enum Commands {
         /// Optional deterministic kickoff jitter in world units (0..=40).
         #[arg(long, default_value_t = 0.0)]
         jitter: f32,
+        /// Enable per-player stamina (sprint/fatigue) and 4-tier variable kick power.
+        #[arg(long, default_value_t = false)]
+        stamina_kick: bool,
         /// Per-batch reply timeout in milliseconds.
         #[arg(long, default_value_t = 100)]
         timeout_ms: u64,
@@ -241,6 +250,7 @@ fn main() -> Result<(), String> {
             max_ticks,
             score_limit,
             jitter,
+            stamina_kick,
             out,
         } => {
             let team_size = validate_team_size(team_size)?;
@@ -255,6 +265,7 @@ fn main() -> Result<(), String> {
                 max_ticks,
                 score_limit,
                 kickoff_jitter,
+                stamina_kick_enabled: stamina_kick,
                 ..MatchOptions::default()
             };
 
@@ -292,6 +303,7 @@ fn main() -> Result<(), String> {
             max_ticks,
             score_limit,
             jitter,
+            stamina_kick,
             out_dir,
             save_replays,
             stats_out,
@@ -339,6 +351,7 @@ fn main() -> Result<(), String> {
                         max_ticks,
                         score_limit,
                         kickoff_jitter,
+                        stamina_kick_enabled: stamina_kick,
                         record_replay: record_replays,
                         ..MatchOptions::default()
                     };
@@ -527,6 +540,7 @@ fn main() -> Result<(), String> {
             max_ticks,
             score_limit,
             jitter,
+            stamina_kick,
             timeout_ms,
             init_timeout_ms,
             out_dir,
@@ -558,6 +572,7 @@ fn main() -> Result<(), String> {
                 max_ticks,
                 score_limit,
                 kickoff_jitter,
+                stamina_kick_enabled: stamina_kick,
                 keyframe_interval: crate::replay::DEFAULT_KEYFRAME_INTERVAL,
                 record_replays,
                 tick_timeout_ms: timeout_ms,
@@ -773,7 +788,13 @@ mod tests {
         let obs = state.observe();
         let mut pixmap = tiny_skia::Pixmap::new(640, 360).unwrap();
         let trail = std::collections::VecDeque::new();
-        crate::video::render_frame(&mut pixmap, &obs, state.config.goalpost_radius, &trail);
+        crate::video::render_frame(
+            &mut pixmap,
+            &obs,
+            state.config.goalpost_radius,
+            state.config.stamina_kick_enabled,
+            &trail,
+        );
         // Verify alpha channel is opaque across frame
         assert_eq!(pixmap.data().len(), 640 * 360 * 4);
         assert!(pixmap
@@ -949,6 +970,7 @@ mod tests {
             max_ticks: Some(120),
             score_limit: Some(3),
             kickoff_jitter: 8.0,
+            stamina_kick_enabled: false,
             keyframe_interval: 60,
             record_replays: true,
             tick_timeout_ms: 500,
@@ -983,6 +1005,7 @@ mod tests {
             max_ticks: Some(40),
             score_limit: Some(3),
             kickoff_jitter: 0.0,
+            stamina_kick_enabled: false,
             keyframe_interval: 20,
             record_replays: true,
             tick_timeout_ms: 5,
@@ -998,5 +1021,50 @@ mod tests {
             assert_eq!(outcome.telemetry.total_ticks, 40);
             verify_replay(outcome.replay.as_ref().unwrap()).unwrap();
         }
+    }
+
+    #[test]
+    fn stamina_kick_replay_and_ipc_verify_roundtrip() {
+        let mut red = create_bot("chaser").unwrap();
+        let mut blue = create_bot("goalie").unwrap();
+        let opts = MatchOptions {
+            seed: 42,
+            team_size: 2,
+            preset: "big".to_string(),
+            max_ticks: Some(180),
+            score_limit: Some(3),
+            kickoff_jitter: 6.0,
+            stamina_kick_enabled: true,
+            ..MatchOptions::default()
+        };
+        let replay = run_match(red.as_mut(), blue.as_mut(), &opts);
+        assert!(replay.metadata.stamina_kick_enabled);
+        verify_replay(&replay).unwrap();
+
+        // Legacy Python bot works cleanly even when stamina_kick_enabled = true
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bots/python/chaser_bot.py");
+        let cmd = format!("python3 \"{}\"", script.display());
+        let ipc_opts = BatchedIpcOptions {
+            seeds: vec![10],
+            batch_size: 1,
+            team_size: 2,
+            preset: "big".to_string(),
+            max_ticks: Some(120),
+            score_limit: Some(3),
+            kickoff_jitter: 0.0,
+            stamina_kick_enabled: true,
+            keyframe_interval: 60,
+            record_replays: true,
+            tick_timeout_ms: 500,
+            init_timeout_ms: 5000,
+        };
+        let (_, _, outcomes) = run_batched_ipc_matches(&cmd, &cmd, &ipc_opts).unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].telemetry.red_faults, 0);
+        assert_eq!(outcomes[0].telemetry.blue_faults, 0);
+        let ipc_replay = outcomes[0].replay.as_ref().unwrap();
+        assert!(ipc_replay.metadata.stamina_kick_enabled);
+        verify_replay(ipc_replay).unwrap();
     }
 }

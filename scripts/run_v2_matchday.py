@@ -34,6 +34,7 @@ def run_half_batch(
     team_size: int = 5,
     jitter: float = 0.0,
     save_replays: str = "goals",
+    stamina_kick: bool = False,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     red_cmd = shlex.join([str(PYTHON_BIN), red_bot])
@@ -57,6 +58,8 @@ def run_half_batch(
     ]
     if jitter > 0.0:
         cmd.extend(["--jitter", str(jitter)])
+    if stamina_kick:
+        cmd.append("--stamina-kick")
 
     proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -133,12 +136,12 @@ def cmd_matchday(args) -> None:
         h1_stats = run_half_batch(
             a_bot, b_bot, n_matches, seed_h1, args.max_ticks, args.timeout_ms,
             h1_dir, fix_dir / "half1_stats.json", jitter=args.jitter,
-            save_replays="goals",
+            save_replays="goals", stamina_kick=args.stamina_kick,
         )
         h2_stats = run_half_batch(
             b_bot, a_bot, n_matches, seed_h2, args.max_ticks, args.timeout_ms,
             h2_dir, fix_dir / "half2_stats.json", jitter=args.jitter,
-            save_replays="goals",
+            save_replays="goals", stamina_kick=args.stamina_kick,
         )
 
         h1_list = h1_stats["matches"]
@@ -439,12 +442,12 @@ def cmd_knockout(args) -> None:
         h1_stats = run_half_batch(
             a_bot, b_bot, args.series_matches, seed_h1, args.max_ticks, args.timeout_ms,
             h1_dir, tie_dir / "reg_half1_stats.json", jitter=args.jitter,
-            save_replays="goals",
+            save_replays="goals", stamina_kick=args.stamina_kick,
         )
         h2_stats = run_half_batch(
             b_bot, a_bot, args.series_matches, seed_h2, args.max_ticks, args.timeout_ms,
             h2_dir, tie_dir / "reg_half2_stats.json", jitter=args.jitter,
-            save_replays="goals",
+            save_replays="goals", stamina_kick=args.stamina_kick,
         )
         for m_idx in range(args.series_matches):
             h1_m = h1_stats["matches"][m_idx]
@@ -490,10 +493,12 @@ def cmd_knockout(args) -> None:
             h1_stats = run_half_batch(
                 a_bot, b_bot, 1, seed_h1, args.max_ticks, args.timeout_ms,
                 h1_dir, tie_dir / f"tb{tb_round:02d}_half1_stats.json", jitter=args.jitter,
+                stamina_kick=args.stamina_kick,
             )
             h2_stats = run_half_batch(
                 b_bot, a_bot, 1, seed_h2, args.max_ticks, args.timeout_ms,
                 h2_dir, tie_dir / f"tb{tb_round:02d}_half2_stats.json", jitter=args.jitter,
+                stamina_kick=args.stamina_kick,
             )
             h1_m = h1_stats["matches"][0]
             h2_m = h2_stats["matches"][0]
@@ -586,6 +591,7 @@ def main() -> None:
     p_md.add_argument("--max-ticks", type=int, default=10800)
     p_md.add_argument("--timeout-ms", type=int, default=250)
     p_md.add_argument("--jitter", type=float, default=0.0)
+    p_md.add_argument("--stamina-kick", action="store_true", default=False)
     p_md.set_defaults(func=cmd_matchday)
 
     p_st = sub.add_parser("standings", help="Compute FIFA group stage standings from completed matchdays")
@@ -601,6 +607,7 @@ def main() -> None:
     p_ko.add_argument("--max-ticks", type=int, default=10800)
     p_ko.add_argument("--timeout-ms", type=int, default=250)
     p_ko.add_argument("--jitter", type=float, default=0.0)
+    p_ko.add_argument("--stamina-kick", action="store_true", default=False)
     p_ko.set_defaults(func=cmd_knockout)
 
     args = parser.parse_args()

@@ -451,3 +451,181 @@ fn kickoff_jitter_breaks_symmetry_deterministically_and_stays_in_bounds() {
         assert!(p.pos.x.abs() >= cfg.kickoff_radius + p.radius);
     }
 }
+
+#[test]
+fn stamina_flag_disabled_preserves_legacy_determinism_and_hxb1() {
+    let cfg = StadiumConfig::classic();
+    assert!(!cfg.stamina_kick_enabled);
+
+    let mut legacy = GameState::with_config(77, 1, cfg);
+    let mut with_high_bits = GameState::with_config(77, 1, cfg);
+
+    for tick in 0..120 {
+        let base_r = if tick % 15 == 0 {
+            PlayerInput::RIGHT | PlayerInput::KICK
+        } else {
+            PlayerInput::RIGHT
+        };
+        let base_b = PlayerInput::LEFT;
+        legacy.step(&[PlayerInput(base_r), PlayerInput(base_b)]);
+
+        // Set sprint + power kick bits on the second sim; when disabled they must be ignored
+        let hi_r = PlayerInput::with_kick_power(
+            base_r | PlayerInput::SPRINT,
+            PlayerInput::KICK_POWER_POWER,
+        );
+        let hi_b = PlayerInput::with_kick_power(
+            base_b | PlayerInput::SPRINT,
+            PlayerInput::KICK_POWER_SOFT,
+        );
+        with_high_bits.step(&[hi_r, hi_b]);
+    }
+
+    assert_eq!(legacy.state_hash(), with_high_bits.state_hash());
+    let snap = legacy.to_bytes();
+    assert_eq!(&snap[0..4], b"HXB1", "legacy mode must emit HXB1 snapshots");
+    assert_eq!(snap, with_high_bits.to_bytes());
+    assert_eq!(legacy.stamina[0], 1.0);
+}
+
+#[test]
+fn stamina_sprint_drains_jog_regens_and_idle_recovers_faster() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.stamina_kick_enabled = true;
+    let mut s_sprint = GameState::with_config(10, 1, cfg);
+    let mut s_jog = GameState::with_config(10, 1, cfg);
+    s_sprint.phase = GamePhase::Playing;
+    s_jog.phase = GamePhase::Playing;
+
+    for _ in 0..30 {
+        s_sprint.step(&[
+            PlayerInput(PlayerInput::RIGHT | PlayerInput::SPRINT),
+            PlayerInput::default(),
+        ]);
+        s_jog.step(&[PlayerInput(PlayerInput::RIGHT), PlayerInput::default()]);
+    }
+
+    assert!(
+        s_sprint.players[0].pos.x > s_jog.players[0].pos.x,
+        "sprinting should outrun jogging"
+    );
+    assert!(
+        s_sprint.stamina[0] < 0.90,
+        "sprinting should drain stamina (got {})",
+        s_sprint.stamina[0]
+    );
+    assert_eq!(s_jog.stamina[0], 1.0, "jogging at full stamina stays at 1.0");
+
+    // Compare jogging slow-regen vs idle fast-regen from the same depleted state
+    let mut s_jog_rec = s_sprint.clone();
+    let mut s_idle_rec = s_sprint.clone();
+    let before = s_sprint.stamina[0];
+    for _ in 0..20 {
+        s_jog_rec.step(&[PlayerInput(PlayerInput::RIGHT), PlayerInput::default()]);
+        s_idle_rec.step(&[PlayerInput::default(), PlayerInput::default()]);
+    }
+    assert!(
+        s_jog_rec.stamina[0] > before,
+        "jogging should slowly regenerate stamina"
+    );
+    assert!(
+        s_idle_rec.stamina[0] > s_jog_rec.stamina[0],
+        "standing still should regenerate faster than jogging"
+    );
+}
+
+#[test]
+fn variable_kick_power_tiers_and_fatigue_scaling() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.stamina_kick_enabled = true;
+
+    let run_kick = |tier: u8, start_stamina: f32| -> (f32, f32) {
+        let mut s = GameState::with_config(1, 1, cfg);
+        s.phase = GamePhase::Playing;
+        s.players[0].pos = Vec2::new(-20.0, 0.0);
+        s.ball.pos = Vec2::new(0.0, 0.0);
+        s.stamina[0] = start_stamina;
+        let inp = PlayerInput::with_kick_power(PlayerInput::KICK, tier);
+        s.step(&[inp, PlayerInput::default()]);
+        (s.ball.vel.x, s.stamina[0])
+    };
+
+    let (v_soft, st_soft) = run_kick(PlayerInput::KICK_POWER_SOFT, 1.0);
+    let (v_med, st_med) = run_kick(PlayerInput::KICK_POWER_MEDIUM, 1.0);
+    let (v_std, st_std) = run_kick(PlayerInput::KICK_POWER_STANDARD, 1.0);
+    let (v_pow, st_pow) = run_kick(PlayerInput::KICK_POWER_POWER, 1.0);
+
+    assert!(v_soft > 0.0 && v_soft < v_med && v_med < v_std && v_std < v_pow);
+    assert!(st_soft > st_med && st_med > st_std && st_std > st_pow);
+
+    // Exhausted striker's Power kick is weaker than fresh striker's Power kick
+    let (v_pow_tired, _) = run_kick(PlayerInput::KICK_POWER_POWER, 0.10);
+    assert!(
+        v_pow_tired < v_pow * 0.85,
+        "fatigued kick ({v_pow_tired}) should be weaker than fresh ({v_pow})"
+    );
+}
+
+#[test]
+fn goal_reset_gives_partial_stamina_recovery_while_initial_kickoff_is_full() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.stamina_kick_enabled = true;
+    cfg.goal_reset_ticks = 2;
+    cfg.goal_stamina_recovery = 0.40;
+    cfg.score_limit = 5;
+
+    let mut s = GameState::with_config(5, 1, cfg);
+    assert_eq!(s.stamina[0], 1.0, "initial match kickoff must start at 1.0");
+
+    // Deplete player 0 and score a goal
+    s.phase = GamePhase::Playing;
+    s.tick = 100;
+    s.stamina[0] = 0.20;
+    s.ball.pos = Vec2::new(cfg.pitch_half_width + cfg.ball_radius - 1.0, 0.0);
+    s.ball.vel = Vec2::new(6.0, 0.0);
+    s.step(&[PlayerInput::default(), PlayerInput::default()]);
+    assert_eq!(s.phase, GamePhase::GoalScored);
+
+    // Advance through goal_reset_ticks so reset_positions_for_kickoff triggers
+    let mut st_before_reset = s.stamina[0];
+    for _ in 0..cfg.goal_reset_ticks {
+        st_before_reset = s.stamina[0];
+        s.step(&[PlayerInput::default(), PlayerInput::default()]);
+    }
+    assert_eq!(s.phase, GamePhase::KickoffBlue);
+    // Partial recovery (+0.40) leaves player below 1.0 (not a full 1.0 reset!)
+    assert!(
+        s.stamina[0] > st_before_reset + 0.35 && s.stamina[0] < 0.90,
+        "post-goal stamina should partially recover (+0.40), got {}",
+        s.stamina[0]
+    );
+}
+
+#[test]
+fn stamina_hxb2_snapshot_roundtrip_is_bit_exact() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.stamina_kick_enabled = true;
+    let mut s = GameState::with_config(99, 2, cfg);
+    for tick in 0..40 {
+        let r0 = PlayerInput::with_kick_power(
+            PlayerInput::RIGHT | PlayerInput::SPRINT | if tick == 20 { PlayerInput::KICK } else { 0 },
+            PlayerInput::KICK_POWER_POWER,
+        );
+        s.step(&[r0, PlayerInput(PlayerInput::DOWN), PlayerInput(PlayerInput::LEFT), PlayerInput::default()]);
+    }
+    let snap = s.to_bytes();
+    assert_eq!(&snap[0..4], b"HXB2", "stamina mode must emit HXB2 snapshots");
+
+    let mut restored = GameState::with_config(99, 2, cfg);
+    restored.load_bytes(&snap).unwrap();
+    assert_eq!(restored.state_hash(), s.state_hash());
+    assert_eq!(restored.stamina[0], s.stamina[0]);
+
+    // Step both forward and confirm identical trajectory
+    for _ in 0..30 {
+        let inp = [PlayerInput(PlayerInput::RIGHT | PlayerInput::SPRINT); 4];
+        s.step(&inp);
+        restored.step(&inp);
+    }
+    assert_eq!(restored.state_hash(), s.state_hash());
+}

@@ -6,6 +6,7 @@ const PREVENT_DEFAULT_CODES = new Set([
   'ArrowLeft',
   'ArrowRight',
   'Space',
+  'Slash',
 ]);
 
 /**
@@ -65,28 +66,42 @@ export class KeyboardInput {
     this.pressed.delete(e.code);
   }
 
-  /** Computes the 1-byte PlayerInput bitmask for Red P1 (WASD + Space/X). */
+  /** Computes the 1-byte PlayerInput bitmask for Red P1 (WASD + ShiftLeft sprint + Q/C/Space/E kick tiers). */
   getRedInput(): number {
     let mask = PlayerInputFlags.NONE;
     if (this.pressed.has('KeyW')) mask |= PlayerInputFlags.UP;
     if (this.pressed.has('KeyS')) mask |= PlayerInputFlags.DOWN;
     if (this.pressed.has('KeyA')) mask |= PlayerInputFlags.LEFT;
     if (this.pressed.has('KeyD')) mask |= PlayerInputFlags.RIGHT;
-    if (this.pressed.has('Space') || this.pressed.has('KeyX')) {
-      mask |= PlayerInputFlags.KICK;
+    if (this.pressed.has('ShiftLeft')) mask |= PlayerInputFlags.SPRINT;
+    if (this.pressed.has('KeyE')) {
+      mask |= PlayerInputFlags.KICK | PlayerInputFlags.KICK_POWER_POWER;
+    } else if (this.pressed.has('KeyQ')) {
+      mask |= PlayerInputFlags.KICK | PlayerInputFlags.KICK_POWER_SOFT;
+    } else if (this.pressed.has('KeyC')) {
+      mask |= PlayerInputFlags.KICK | PlayerInputFlags.KICK_POWER_MEDIUM;
+    } else if (this.pressed.has('Space') || this.pressed.has('KeyX')) {
+      mask |= PlayerInputFlags.KICK | PlayerInputFlags.KICK_POWER_STANDARD;
     }
     return mask;
   }
 
-  /** Computes the 1-byte PlayerInput bitmask for Blue P2 (Arrows + Enter/ShiftRight). */
+  /** Computes the 1-byte PlayerInput bitmask for Blue P2 (Arrows + Slash sprint + [/;/Enter/] kick tiers). */
   getBlueInput(): number {
     let mask = PlayerInputFlags.NONE;
     if (this.pressed.has('ArrowUp')) mask |= PlayerInputFlags.UP;
     if (this.pressed.has('ArrowDown')) mask |= PlayerInputFlags.DOWN;
     if (this.pressed.has('ArrowLeft')) mask |= PlayerInputFlags.LEFT;
     if (this.pressed.has('ArrowRight')) mask |= PlayerInputFlags.RIGHT;
-    if (this.pressed.has('Enter') || this.pressed.has('ShiftRight')) {
-      mask |= PlayerInputFlags.KICK;
+    if (this.pressed.has('Slash')) mask |= PlayerInputFlags.SPRINT;
+    if (this.pressed.has('BracketRight')) {
+      mask |= PlayerInputFlags.KICK | PlayerInputFlags.KICK_POWER_POWER;
+    } else if (this.pressed.has('BracketLeft')) {
+      mask |= PlayerInputFlags.KICK | PlayerInputFlags.KICK_POWER_SOFT;
+    } else if (this.pressed.has('Semicolon')) {
+      mask |= PlayerInputFlags.KICK | PlayerInputFlags.KICK_POWER_MEDIUM;
+    } else if (this.pressed.has('Enter') || this.pressed.has('ShiftRight')) {
+      mask |= PlayerInputFlags.KICK | PlayerInputFlags.KICK_POWER_STANDARD;
     }
     return mask;
   }

@@ -89,4 +89,36 @@ describe('KeyboardInput', () => {
 
     kb.detach(fakeWindow);
   });
+
+  it('encodes Sprint and dedicated Kick Power tier keys for Red and Blue', () => {
+    const kb = new KeyboardInput();
+    kb.pressCode('KeyD');
+    kb.pressCode('ShiftLeft');
+    kb.pressCode('KeyE');
+    expect(kb.getRedInput()).toBe(
+      PlayerInputFlags.RIGHT |
+        PlayerInputFlags.SPRINT |
+        PlayerInputFlags.KICK |
+        PlayerInputFlags.KICK_POWER_POWER,
+    );
+
+    kb.releaseCode('KeyE');
+    kb.pressCode('KeyQ');
+    expect(kb.getRedInput()).toBe(
+      PlayerInputFlags.RIGHT |
+        PlayerInputFlags.SPRINT |
+        PlayerInputFlags.KICK |
+        PlayerInputFlags.KICK_POWER_SOFT,
+    );
+
+    kb.pressCode('ArrowLeft');
+    kb.pressCode('Slash');
+    kb.pressCode('BracketRight');
+    expect(kb.getBlueInput()).toBe(
+      PlayerInputFlags.LEFT |
+        PlayerInputFlags.SPRINT |
+        PlayerInputFlags.KICK |
+        PlayerInputFlags.KICK_POWER_POWER,
+    );
+  });
 });

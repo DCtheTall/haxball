@@ -38,11 +38,16 @@ fn mirror_input_x(bits: u8) -> u8 {
 }
 
 /// Writes perspective-normalized observations for all active players in `state` into `out_env`.
-/// Layout per agent (`obs_dim = 4 + 4 * active_players`):
+/// Layout per agent:
+/// - Legacy (`stamina_kick_enabled = false`, `obs_dim = 4 + 4 * active_players`):
 ///   `[ball_x, ball_y, ball_vx, ball_vy, self(4), teammates(4 each), opponents(4 each)]`
+/// - Stamina mode (`stamina_kick_enabled = true`, `obs_dim = 4 + 5 * active_players`):
+///   each player tuple is `[x, y, vx, vy, stamina]`.
 fn write_env_observations(state: &GameState, out_env: &mut [f32]) {
     let active = state.active_players;
-    let obs_dim = 4 + 4 * active;
+    let include_stamina = state.config.stamina_kick_enabled;
+    let per_player = if include_stamina { 5 } else { 4 };
+    let obs_dim = 4 + per_player * active;
     let inv_pw = 1.0 / state.config.pitch_half_width.max(1.0);
     let inv_ph = 1.0 / state.config.pitch_half_height.max(1.0);
     let inv_v = 1.0 / VEL_NORM;
@@ -68,7 +73,12 @@ fn write_env_observations(state: &GameState, out_env: &mut [f32]) {
             buf[*cur + 1] = p.pos.y * inv_ph;
             buf[*cur + 2] = mirror * p.vel.x * inv_v;
             buf[*cur + 3] = p.vel.y * inv_v;
-            *cur += 4;
+            if include_stamina {
+                buf[*cur + 4] = state.stamina[idx];
+                *cur += 5;
+            } else {
+                *cur += 4;
+            }
         };
 
         // 1. Self
@@ -115,7 +125,8 @@ impl VecHaxBallEnv {
         max_ticks = 3600,
         score_limit = 3,
         auto_reset = true,
-        mirror_blue_actions = true
+        mirror_blue_actions = true,
+        stamina_kick_enabled = false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -128,6 +139,7 @@ impl VecHaxBallEnv {
         score_limit: u8,
         auto_reset: bool,
         mirror_blue_actions: bool,
+        stamina_kick_enabled: bool,
     ) -> PyResult<Self> {
         if num_envs == 0 {
             return Err(PyValueError::new_err("num_envs must be >= 1"));
@@ -158,9 +170,10 @@ impl VecHaxBallEnv {
         config.match_duration_ticks = max_ticks;
         config.score_limit = score_limit;
         config.kickoff_jitter = kickoff_jitter;
+        config.stamina_kick_enabled = stamina_kick_enabled;
 
         let active_players = team_size * 2;
-        let obs_dim = 4 + 4 * active_players;
+        let obs_dim = 4 + (if stamina_kick_enabled { 5 } else { 4 }) * active_players;
 
         let envs: Vec<GameState> = (0..num_envs)
             .map(|i| {

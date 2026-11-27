@@ -27,6 +27,8 @@ struct JsPlayerObservation {
     is_kicking: bool,
     kick_cooldown: u8,
     kick_flash: u8,
+    stamina: f32,
+    last_kick_power: u8,
 }
 
 #[derive(Serialize)]
@@ -49,10 +51,22 @@ struct JsGameStateSnapshot {
     time_remaining_ticks: u32,
     phase: &'static str,
     scores: [u8; 2],
+    stamina_kick_enabled: bool,
     pitch: JsPitchInfo,
     ball: JsEntityObservation,
     players: Vec<JsPlayerObservation>,
 }
+
+fn default_sprint_accel_mult() -> f32 { StadiumConfig::classic().sprint_accel_mult }
+fn default_sprint_drain_per_tick() -> f32 { StadiumConfig::classic().sprint_drain_per_tick }
+fn default_move_stamina_delta() -> f32 { StadiumConfig::classic().move_stamina_delta_per_tick }
+fn default_idle_regen_per_tick() -> f32 { StadiumConfig::classic().idle_regen_per_tick }
+fn default_min_sprint_stamina() -> f32 { StadiumConfig::classic().min_sprint_stamina }
+fn default_min_fatigue_accel() -> f32 { StadiumConfig::classic().min_fatigue_accel_mult }
+fn default_min_fatigue_kick() -> f32 { StadiumConfig::classic().min_fatigue_kick_mult }
+fn default_goal_stamina_recovery() -> f32 { StadiumConfig::classic().goal_stamina_recovery }
+fn default_kick_power_mults() -> [f32; 4] { StadiumConfig::classic().kick_power_mults }
+fn default_kick_stamina_costs() -> [f32; 4] { StadiumConfig::classic().kick_stamina_costs }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +99,28 @@ pub struct JsPhysicsConfig {
     pub score_limit: u8,
     #[serde(default)]
     pub kickoff_jitter: f32,
+    #[serde(default)]
+    pub stamina_kick_enabled: bool,
+    #[serde(default = "default_sprint_accel_mult")]
+    pub sprint_accel_mult: f32,
+    #[serde(default = "default_sprint_drain_per_tick")]
+    pub sprint_drain_per_tick: f32,
+    #[serde(default = "default_move_stamina_delta")]
+    pub move_stamina_delta_per_tick: f32,
+    #[serde(default = "default_idle_regen_per_tick")]
+    pub idle_regen_per_tick: f32,
+    #[serde(default = "default_min_sprint_stamina")]
+    pub min_sprint_stamina: f32,
+    #[serde(default = "default_min_fatigue_accel")]
+    pub min_fatigue_accel_mult: f32,
+    #[serde(default = "default_min_fatigue_kick")]
+    pub min_fatigue_kick_mult: f32,
+    #[serde(default = "default_goal_stamina_recovery")]
+    pub goal_stamina_recovery: f32,
+    #[serde(default = "default_kick_power_mults")]
+    pub kick_power_mults: [f32; 4],
+    #[serde(default = "default_kick_stamina_costs")]
+    pub kick_stamina_costs: [f32; 4],
 }
 
 impl From<StadiumConfig> for JsPhysicsConfig {
@@ -117,6 +153,17 @@ impl From<StadiumConfig> for JsPhysicsConfig {
             match_duration_ticks: c.match_duration_ticks,
             score_limit: c.score_limit,
             kickoff_jitter: c.kickoff_jitter,
+            stamina_kick_enabled: c.stamina_kick_enabled,
+            sprint_accel_mult: c.sprint_accel_mult,
+            sprint_drain_per_tick: c.sprint_drain_per_tick,
+            move_stamina_delta_per_tick: c.move_stamina_delta_per_tick,
+            idle_regen_per_tick: c.idle_regen_per_tick,
+            min_sprint_stamina: c.min_sprint_stamina,
+            min_fatigue_accel_mult: c.min_fatigue_accel_mult,
+            min_fatigue_kick_mult: c.min_fatigue_kick_mult,
+            goal_stamina_recovery: c.goal_stamina_recovery,
+            kick_power_mults: c.kick_power_mults,
+            kick_stamina_costs: c.kick_stamina_costs,
         }
     }
 }
@@ -146,6 +193,22 @@ impl JsPhysicsConfig {
             self.ball_damping,
             self.ball_b_coef,
             self.kickoff_jitter,
+            self.sprint_accel_mult,
+            self.sprint_drain_per_tick,
+            self.move_stamina_delta_per_tick,
+            self.idle_regen_per_tick,
+            self.min_sprint_stamina,
+            self.min_fatigue_accel_mult,
+            self.min_fatigue_kick_mult,
+            self.goal_stamina_recovery,
+            self.kick_power_mults[0],
+            self.kick_power_mults[1],
+            self.kick_power_mults[2],
+            self.kick_power_mults[3],
+            self.kick_stamina_costs[0],
+            self.kick_stamina_costs[1],
+            self.kick_stamina_costs[2],
+            self.kick_stamina_costs[3],
         ];
         if !floats.iter().all(|v| v.is_finite()) {
             return Err("physics config contains non-finite float");
@@ -175,6 +238,16 @@ impl JsPhysicsConfig {
             || self.kick_strength < 0.0
             || self.kick_margin < 0.0
             || !(0.0..=40.0).contains(&self.kickoff_jitter)
+            || !(1.0..=3.0).contains(&self.sprint_accel_mult)
+            || !(0.0..=0.2).contains(&self.sprint_drain_per_tick)
+            || !(-0.1..=0.1).contains(&self.move_stamina_delta_per_tick)
+            || !(0.0..=0.2).contains(&self.idle_regen_per_tick)
+            || !(0.0..=1.0).contains(&self.min_sprint_stamina)
+            || !(0.1..=1.0).contains(&self.min_fatigue_accel_mult)
+            || !(0.1..=1.0).contains(&self.min_fatigue_kick_mult)
+            || !(0.0..=1.0).contains(&self.goal_stamina_recovery)
+            || !self.kick_power_mults.iter().all(|v| (0.05..=3.0).contains(v))
+            || !self.kick_stamina_costs.iter().all(|v| (0.0..=1.0).contains(v))
         {
             return Err("physics config contains out-of-range values");
         }
@@ -207,6 +280,17 @@ impl JsPhysicsConfig {
             match_duration_ticks: self.match_duration_ticks,
             score_limit: self.score_limit,
             kickoff_jitter: self.kickoff_jitter,
+            stamina_kick_enabled: self.stamina_kick_enabled,
+            sprint_accel_mult: self.sprint_accel_mult,
+            sprint_drain_per_tick: self.sprint_drain_per_tick,
+            move_stamina_delta_per_tick: self.move_stamina_delta_per_tick,
+            idle_regen_per_tick: self.idle_regen_per_tick,
+            min_sprint_stamina: self.min_sprint_stamina,
+            min_fatigue_accel_mult: self.min_fatigue_accel_mult,
+            min_fatigue_kick_mult: self.min_fatigue_kick_mult,
+            goal_stamina_recovery: self.goal_stamina_recovery,
+            kick_power_mults: self.kick_power_mults,
+            kick_stamina_costs: self.kick_stamina_costs,
         })
     }
 }
@@ -306,6 +390,8 @@ impl WasmGameEngine {
                 is_kicking: p.is_kicking,
                 kick_cooldown: p.kick_cooldown,
                 kick_flash: p.kick_flash,
+                stamina: p.stamina,
+                last_kick_power: p.last_kick_power,
             })
             .collect();
 
@@ -314,6 +400,7 @@ impl WasmGameEngine {
             time_remaining_ticks: obs.time_remaining_ticks,
             phase: phase_str(obs.phase),
             scores: obs.scores,
+            stamina_kick_enabled: self.state.config.stamina_kick_enabled,
             pitch: JsPitchInfo {
                 width: obs.pitch_half_width * 2.0,
                 height: obs.pitch_half_height * 2.0,

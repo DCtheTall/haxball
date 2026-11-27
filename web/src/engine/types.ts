@@ -5,6 +5,11 @@ export const PlayerInputFlags = {
   LEFT: 1 << 2,
   RIGHT: 1 << 3,
   KICK: 1 << 4,
+  SPRINT: 1 << 5,
+  KICK_POWER_STANDARD: 0 << 6,
+  KICK_POWER_SOFT: 1 << 6,
+  KICK_POWER_MEDIUM: 2 << 6,
+  KICK_POWER_POWER: 3 << 6,
 } as const;
 
 export type StadiumPreset = 'classic' | 'big' | 'huge';
@@ -31,6 +36,8 @@ export interface PlayerObservation extends EntityObservation {
   isKicking: boolean;
   kickCooldown: number;
   kickFlash: number;
+  stamina: number;
+  lastKickPower: number;
 }
 
 export interface PitchInfo {
@@ -49,6 +56,7 @@ export interface GameStateSnapshot {
   timeRemainingTicks: number;
   phase: GamePhase;
   scores: [number, number];
+  staminaKickEnabled: boolean;
   pitch: PitchInfo;
   ball: EntityObservation;
   players: PlayerObservation[];
@@ -82,6 +90,17 @@ export interface PhysicsConfig {
   matchDurationTicks: number;
   scoreLimit: number;
   kickoffJitter?: number;
+  staminaKickEnabled?: boolean;
+  sprintAccelMult?: number;
+  sprintDrainPerTick?: number;
+  moveStaminaDeltaPerTick?: number;
+  idleRegenPerTick?: number;
+  minSprintStamina?: number;
+  minFatigueAccelMult?: number;
+  minFatigueKickMult?: number;
+  goalStaminaRecovery?: number;
+  kickPowerMults?: [number, number, number, number];
+  kickStaminaCosts?: [number, number, number, number];
 }
 
 export interface HaxBallTeamController {

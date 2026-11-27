@@ -48,6 +48,30 @@ pub struct StadiumConfig {
     pub score_limit: u8,
     /// Optional deterministic seed-driven spawn jitter (world units; `0.0` = exact symmetric kickoff).
     pub kickoff_jitter: f32,
+
+    // Stamina & variable kick power (opt-in via `stamina_kick_enabled`)
+    /// Feature flag enabling per-player stamina (sprint/fatigue/recovery) and 4-tier variable kick power.
+    pub stamina_kick_enabled: bool,
+    /// Acceleration multiplier while sprinting (with sufficient stamina).
+    pub sprint_accel_mult: f32,
+    /// Stamina drained per tick while sprinting (`dir != 0` and `SPRINT` bit set).
+    pub sprint_drain_per_tick: f32,
+    /// Stamina delta per tick while moving without sprinting (positive = slow regen, negative = mild drain).
+    pub move_stamina_delta_per_tick: f32,
+    /// Stamina regenerated per tick while standing still (`dir == 0` and not kicking).
+    pub idle_regen_per_tick: f32,
+    /// Minimum stamina required to engage sprint boost.
+    pub min_sprint_stamina: f32,
+    /// Minimum movement acceleration multiplier at `0.0` stamina (lerps to `1.0` at full stamina).
+    pub min_fatigue_accel_mult: f32,
+    /// Minimum kick impulse multiplier at `0.0` stamina (lerps to `1.0` at full stamina).
+    pub min_fatigue_kick_mult: f32,
+    /// Partial stamina recovery added to all players after a goal (initial kickoff always starts at `1.0`).
+    pub goal_stamina_recovery: f32,
+    /// Kick impulse multipliers indexed by 2-bit tier: `[Standard, Soft, Medium, Power]`.
+    pub kick_power_mults: [f32; 4],
+    /// Stamina cost deducted on ball kick contact indexed by 2-bit tier: `[Standard, Soft, Medium, Power]`.
+    pub kick_stamina_costs: [f32; 4],
 }
 
 impl StadiumConfig {
@@ -84,6 +108,18 @@ impl StadiumConfig {
             match_duration_ticks: 10800, // 3 minutes at 60Hz
             score_limit: 3,
             kickoff_jitter: 0.0,
+
+            stamina_kick_enabled: false,
+            sprint_accel_mult: 1.35,
+            sprint_drain_per_tick: 0.0045,
+            move_stamina_delta_per_tick: 0.0010,
+            idle_regen_per_tick: 0.0055,
+            min_sprint_stamina: 0.05,
+            min_fatigue_accel_mult: 0.65,
+            min_fatigue_kick_mult: 0.70,
+            goal_stamina_recovery: 0.40,
+            kick_power_mults: [1.0, 0.40, 0.70, 1.30],
+            kick_stamina_costs: [0.12, 0.04, 0.08, 0.22],
         }
     }
 

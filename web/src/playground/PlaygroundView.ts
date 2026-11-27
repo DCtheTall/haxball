@@ -134,12 +134,12 @@ export class PlaygroundView {
             <div class="legend-group">
               <span class="team-dot red"></span>
               <strong>Red (P1):</strong>
-              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move &nbsp;·&nbsp; <kbd>Space</kbd> / <kbd>X</kbd> Kick
+              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move &nbsp;·&nbsp; <kbd>L-Shift</kbd> Sprint &nbsp;·&nbsp; <kbd>Q</kbd>/<kbd>C</kbd>/<kbd>Space</kbd>/<kbd>E</kbd> Kick (Soft/Med/Std/Pow)
             </div>
             <div class="legend-group">
               <span class="team-dot blue"></span>
               <strong>Blue (P2):</strong>
-              <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd> Move &nbsp;·&nbsp; <kbd>Enter</kbd> / <kbd>R-Shift</kbd> Kick
+              <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd> Move &nbsp;·&nbsp; <kbd>/</kbd> Sprint &nbsp;·&nbsp; <kbd>[</kbd>/<kbd>;</kbd>/<kbd>Enter</kbd>/<kbd>]</kbd> Kick (Soft/Med/Std/Pow)
             </div>
           </div>
         </section>
@@ -172,6 +172,13 @@ export class PlaygroundView {
               <option value="5">5v5 (10 players)</option>
               <option value="6">6v6 (12 players)</option>
             </select>
+          </div>
+
+          <div class="control-row">
+            <label class="toggle-row">
+              <input type="checkbox" id="toggle-stamina-kick" />
+              <span>Stamina &amp; Variable Kick</span>
+            </label>
           </div>
 
           <div class="sliders-list" id="sliders-list"></div>
@@ -243,6 +250,20 @@ export class PlaygroundView {
       this.renderCurrentFrame();
     });
 
+    const staminaCheckbox = this.root.querySelector<HTMLInputElement>('#toggle-stamina-kick')!;
+    staminaCheckbox.addEventListener('change', () => {
+      if (this.engine && this.config) {
+        const next: PhysicsConfig = {
+          ...this.config,
+          staminaKickEnabled: staminaCheckbox.checked,
+        };
+        this.engine.updatePhysicsConfig(next);
+        this.config = next;
+        this.renderCurrentFrame();
+      }
+      staminaCheckbox.blur();
+    });
+
     const presetSelect = this.root.querySelector<HTMLSelectElement>('#select-preset')!;
     presetSelect.addEventListener('change', () => {
       this.preset =
@@ -307,6 +328,7 @@ export class PlaygroundView {
         ballBCoef: prevCustomConfig.ballBCoef,
         playerRadius: prevCustomConfig.playerRadius,
         ballRadius: prevCustomConfig.ballRadius,
+        staminaKickEnabled: prevCustomConfig.staminaKickEnabled ?? false,
       };
       this.engine.updatePhysicsConfig(merged);
       this.config = merged;
@@ -337,6 +359,10 @@ export class PlaygroundView {
       const val = Number(this.config[spec.key]);
       pair.input.value = String(val);
       pair.valueEl.textContent = val.toFixed(spec.decimals);
+    }
+    const staminaCheckbox = this.root.querySelector<HTMLInputElement>('#toggle-stamina-kick');
+    if (staminaCheckbox) {
+      staminaCheckbox.checked = Boolean(this.config.staminaKickEnabled);
     }
   }
 

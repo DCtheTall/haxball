@@ -132,6 +132,7 @@ export class ReplayPlayer {
     cfg.matchDurationTicks = replay.metadata.matchDurationTicks;
     cfg.scoreLimit = replay.metadata.scoreLimit;
     cfg.kickoffJitter = replay.metadata.kickoffJitter ?? 0;
+    cfg.staminaKickEnabled = replay.metadata.staminaKickEnabled ?? false;
     engine.updatePhysicsConfig(cfg);
     if (cfg.kickoffJitter > 0) {
       engine.resetKickoff();
@@ -191,6 +192,7 @@ export class ReplayPlayer {
       cfg.matchDurationTicks = this.replay.metadata.matchDurationTicks;
       cfg.scoreLimit = this.replay.metadata.scoreLimit;
       cfg.kickoffJitter = this.replay.metadata.kickoffJitter ?? 0;
+      cfg.staminaKickEnabled = this.replay.metadata.staminaKickEnabled ?? false;
       this.engine.updatePhysicsConfig(cfg);
       if (cfg.kickoffJitter > 0) {
         this.engine.resetKickoff();
@@ -215,6 +217,7 @@ export class ReplayPlayer {
     cfg.matchDurationTicks = this.replay.metadata.matchDurationTicks;
     cfg.scoreLimit = this.replay.metadata.scoreLimit;
     cfg.kickoffJitter = this.replay.metadata.kickoffJitter ?? 0;
+    cfg.staminaKickEnabled = this.replay.metadata.staminaKickEnabled ?? false;
     this.engine.updatePhysicsConfig(cfg);
     if (cfg.kickoffJitter > 0) {
       this.engine.resetKickoff();

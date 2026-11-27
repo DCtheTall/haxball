@@ -130,6 +130,7 @@ pub fn render_frame(
     pixmap: &mut Pixmap,
     obs: &ObservationSnapshot,
     goalpost_radius: f32,
+    stamina_enabled: bool,
     trail: &VecDeque<(f32, f32)>,
 ) {
     let w = pixmap.width() as f32;
@@ -347,13 +348,23 @@ pub fn render_frame(
         if p.kick_flash > 0 {
             let prog = 1.0 - (p.kick_flash as f32 / 8.0);
             let alpha = ((1.0 - prog) * 255.0) as u8;
+            let (flash_w, flash_col) = if stamina_enabled {
+                match p.last_kick_power {
+                    1 => (1.8, Color::from_rgba8(147, 197, 253, alpha)), // Soft
+                    2 => (2.3, Color::from_rgba8(226, 232, 240, alpha)), // Medium
+                    3 => (3.8, Color::from_rgba8(250, 204, 21, alpha)),  // Power rocket (gold)
+                    _ => (2.5, Color::from_rgba8(255, 255, 255, alpha)), // Standard
+                }
+            } else {
+                (2.5, Color::from_rgba8(255, 255, 255, alpha))
+            };
             stroke_circle(
                 pixmap,
                 p.x,
                 p.y,
                 p.radius + 4.0 + prog * 10.0,
-                2.5,
-                Color::from_rgba8(255, 255, 255, alpha),
+                flash_w,
+                flash_col,
                 xf,
             );
         }
@@ -371,6 +382,33 @@ pub fn render_frame(
             (2.2, dark)
         };
         stroke_circle(pixmap, p.x, p.y, p.radius, ring_w, ring_col, xf);
+
+        if stamina_enabled {
+            let bar_w = p.radius * 2.0;
+            let bar_h = 3.5;
+            let bx = p.x - bar_w * 0.5;
+            let by = p.y + p.radius + 3.5;
+            let mut bg = Paint::default();
+            bg.set_color(Color::from_rgba8(15, 23, 42, 200));
+            if let Some(r) = Rect::from_xywh(bx, by, bar_w, bar_h) {
+                pixmap.fill_rect(r, &bg, xf, None);
+            }
+            let st = p.stamina.clamp(0.0, 1.0);
+            if st > 0.01 {
+                let st_col = if st > 0.5 {
+                    Color::from_rgba8(34, 197, 94, 240)
+                } else if st > 0.25 {
+                    Color::from_rgba8(245, 158, 11, 240)
+                } else {
+                    Color::from_rgba8(239, 68, 68, 240)
+                };
+                let mut fg = Paint::default();
+                fg.set_color(st_col);
+                if let Some(r) = Rect::from_xywh(bx, by, bar_w * st, bar_h) {
+                    pixmap.fill_rect(r, &fg, xf, None);
+                }
+            }
+        }
     }
 
     // Ball
@@ -439,6 +477,7 @@ pub fn export_replay_to_mp4(
     cfg.match_duration_ticks = replay.metadata.match_duration_ticks;
     cfg.score_limit = replay.metadata.score_limit;
     cfg.kickoff_jitter = sanitize_jitter(replay.metadata.kickoff_jitter);
+    cfg.stamina_kick_enabled = replay.metadata.stamina_kick_enabled;
 
     let mut state = GameState::with_config(replay.metadata.seed, replay.metadata.team_size, cfg);
     let mut pixmap =
@@ -504,7 +543,13 @@ pub fn export_replay_to_mp4(
                 tr.pop_front();
             }
 
-            render_frame(pm, &obs, st.config.goalpost_radius, tr);
+            render_frame(
+                pm,
+                &obs,
+                st.config.goalpost_radius,
+                st.config.stamina_kick_enabled,
+                tr,
+            );
             stdin
                 .write_all(pm.data())
                 .map_err(|e| format!("failed to pipe frame to ffmpeg: {e}"))

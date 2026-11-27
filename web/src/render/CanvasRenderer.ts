@@ -318,10 +318,25 @@ export class CanvasRenderer {
       // Kick impulse flash ring
       if (p.kickFlash > 0) {
         const progress = 1 - p.kickFlash / 8;
+        const alpha = (1 - progress).toFixed(2);
+        let strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+        let lineWidth = 2.5;
+        if (snapshot.staminaKickEnabled) {
+          if (p.lastKickPower === 1) {
+            strokeStyle = `rgba(147, 197, 253, ${alpha})`;
+            lineWidth = 1.8;
+          } else if (p.lastKickPower === 2) {
+            strokeStyle = `rgba(226, 232, 240, ${alpha})`;
+            lineWidth = 2.3;
+          } else if (p.lastKickPower === 3) {
+            strokeStyle = `rgba(250, 204, 21, ${alpha})`;
+            lineWidth = 3.8;
+          }
+        }
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.radius + 4 + progress * 10, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(255, 255, 255, ${(1 - progress).toFixed(2)})`;
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = lineWidth;
         ctx.stroke();
       }
 
@@ -342,6 +357,21 @@ export class CanvasRenderer {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(label), p.x, p.y + 0.5);
+
+      // Per-player stamina bar when Stamina & Variable Kick mode is enabled
+      if (snapshot.staminaKickEnabled) {
+        const st = Math.max(0, Math.min(1, p.stamina ?? 1));
+        const barW = p.radius * 2;
+        const barH = 3.5;
+        const bx = p.x - barW * 0.5;
+        const by = p.y + p.radius + 3.5;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+        ctx.fillRect(bx, by, barW, barH);
+        if (st > 0.01) {
+          ctx.fillStyle = st > 0.5 ? '#22c55e' : st > 0.25 ? '#f59e0b' : '#ef4444';
+          ctx.fillRect(bx, by, barW * st, barH);
+        }
+      }
 
       if (showDebug) {
         this.drawVelocityVector(p.x, p.y, p.vx, p.vy, '#fde047');

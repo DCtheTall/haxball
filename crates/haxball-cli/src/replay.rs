@@ -41,6 +41,8 @@ pub struct ReplayMetadata {
     pub score_limit: u8,
     #[serde(default)]
     pub kickoff_jitter: f32,
+    #[serde(default)]
+    pub stamina_kick_enabled: bool,
     pub red_team: String,
     pub blue_team: String,
     pub final_score: [u8; 2],
@@ -197,6 +199,7 @@ pub struct MatchOptions {
     pub max_ticks: Option<u32>,
     pub score_limit: Option<u8>,
     pub kickoff_jitter: f32,
+    pub stamina_kick_enabled: bool,
     pub keyframe_interval: u32,
     pub record_replay: bool,
 }
@@ -210,6 +213,7 @@ impl Default for MatchOptions {
             max_ticks: None,
             score_limit: None,
             kickoff_jitter: 0.0,
+            stamina_kick_enabled: false,
             keyframe_interval: DEFAULT_KEYFRAME_INTERVAL,
             record_replay: true,
         }
@@ -231,6 +235,7 @@ pub fn run_match_with_telemetry(
         cfg.score_limit = score_limit;
     }
     cfg.kickoff_jitter = sanitize_jitter(opts.kickoff_jitter);
+    cfg.stamina_kick_enabled = opts.stamina_kick_enabled;
 
     let mut state = GameState::with_config(opts.seed, opts.team_size, cfg);
     let team_size = state.team_size;
@@ -372,6 +377,7 @@ pub fn run_match_with_telemetry(
                 match_duration_ticks: cfg.match_duration_ticks,
                 score_limit: cfg.score_limit,
                 kickoff_jitter: cfg.kickoff_jitter,
+                stamina_kick_enabled: cfg.stamina_kick_enabled,
                 red_team,
                 blue_team,
                 final_score: state.scores,
@@ -442,6 +448,7 @@ pub fn verify_replay(replay: &ReplayFile) -> Result<String, String> {
     cfg.match_duration_ticks = replay.metadata.match_duration_ticks;
     cfg.score_limit = replay.metadata.score_limit;
     cfg.kickoff_jitter = sanitize_jitter(replay.metadata.kickoff_jitter);
+    cfg.stamina_kick_enabled = replay.metadata.stamina_kick_enabled;
 
     let mut state = GameState::with_config(replay.metadata.seed, replay.metadata.team_size, cfg);
     let mut tick_inputs = [PlayerInput::default(); MAX_PLAYERS];

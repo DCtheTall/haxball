@@ -40,6 +40,8 @@ pub struct IpcPlayer {
     pub radius: f32,
     pub is_kicking: bool,
     pub kick_cooldown: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamina: Option<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,6 +63,14 @@ pub struct IpcMatchAction {
     pub inputs: Vec<u8>,
 }
 
+fn default_sprint_accel_mult() -> f32 {
+    StadiumConfig::classic().sprint_accel_mult
+}
+
+fn default_kick_power_mults() -> [f32; 4] {
+    StadiumConfig::classic().kick_power_mults
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMessage {
@@ -73,6 +83,12 @@ pub enum HostMessage {
         pitch_half_height: f32,
         goal_half_height: f32,
         kick_margin: f32,
+        #[serde(default)]
+        stamina_kick_enabled: bool,
+        #[serde(default = "default_sprint_accel_mult")]
+        sprint_accel_mult: f32,
+        #[serde(default = "default_kick_power_mults")]
+        kick_power_mults: [f32; 4],
     },
     #[serde(rename_all = "camelCase")]
     StepBatch {
@@ -136,7 +152,11 @@ pub fn split_command(cmd: &str) -> Result<Vec<String>, String> {
     Ok(parts)
 }
 
-fn snapshot_to_ipc(match_id: usize, obs: &ObservationSnapshot) -> IpcMatchState {
+fn snapshot_to_ipc(
+    match_id: usize,
+    obs: &ObservationSnapshot,
+    include_stamina: bool,
+) -> IpcMatchState {
     let players = obs.players[..obs.active_players]
         .iter()
         .map(|p| IpcPlayer {
@@ -149,6 +169,7 @@ fn snapshot_to_ipc(match_id: usize, obs: &ObservationSnapshot) -> IpcMatchState 
             radius: p.radius,
             is_kicking: p.is_kicking,
             kick_cooldown: p.kick_cooldown,
+            stamina: if include_stamina { Some(p.stamina) } else { None },
         })
         .collect();
 
@@ -184,6 +205,8 @@ fn ipc_to_snapshot(
         is_kicking: false,
         kick_cooldown: 0,
         kick_flash: 0,
+        stamina: 1.0,
+        last_kick_power: 0,
     }; MAX_PLAYERS];
 
     let active_players = (team_size * 2).min(MAX_PLAYERS);
@@ -199,6 +222,8 @@ fn ipc_to_snapshot(
             is_kicking: p.is_kicking,
             kick_cooldown: p.kick_cooldown,
             kick_flash: 0,
+            stamina: p.stamina.unwrap_or(1.0),
+            last_kick_power: 0,
         };
     }
 
@@ -348,6 +373,9 @@ impl BatchedProcessTeam {
             pitch_half_height: cfg.pitch_half_height,
             goal_half_height: cfg.goal_half_height,
             kick_margin: cfg.kick_margin,
+            stamina_kick_enabled: cfg.stamina_kick_enabled,
+            sprint_accel_mult: cfg.sprint_accel_mult,
+            kick_power_mults: cfg.kick_power_mults,
         };
         proc.send_msg(&init_msg)?;
 
@@ -455,6 +483,7 @@ pub struct BatchedIpcOptions {
     pub max_ticks: Option<u32>,
     pub score_limit: Option<u8>,
     pub kickoff_jitter: f32,
+    pub stamina_kick_enabled: bool,
     pub keyframe_interval: u32,
     pub record_replays: bool,
     pub tick_timeout_ms: u64,
@@ -500,6 +529,7 @@ pub fn run_batched_ipc_matches(
         cfg.score_limit = score_limit;
     }
     cfg.kickoff_jitter = sanitize_jitter(opts.kickoff_jitter);
+    cfg.stamina_kick_enabled = opts.stamina_kick_enabled;
 
     let hard_tick_cap = if cfg.match_duration_ticks > 0 {
         cfg.match_duration_ticks
@@ -586,7 +616,13 @@ pub fn run_batched_ipc_matches(
             batch_seq += 1;
             let ipc_states: Vec<IpcMatchState> = active_indices
                 .iter()
-                .map(|&idx| snapshot_to_ipc(slots[idx].match_id, &slots[idx].state.observe()))
+                .map(|&idx| {
+                    snapshot_to_ipc(
+                        slots[idx].match_id,
+                        &slots[idx].state.observe(),
+                        cfg.stamina_kick_enabled,
+                    )
+                })
                 .collect();
 
             let msg = HostMessage::StepBatch {
@@ -715,6 +751,7 @@ pub fn run_batched_ipc_matches(
                         match_duration_ticks: cfg.match_duration_ticks,
                         score_limit: cfg.score_limit,
                         kickoff_jitter: cfg.kickoff_jitter,
+                        stamina_kick_enabled: cfg.stamina_kick_enabled,
                         red_team: red_name.clone(),
                         blue_team: blue_name.clone(),
                         final_score: slot.state.scores,
@@ -774,6 +811,9 @@ pub fn serve_builtin_bot_stdio(bot_name: &str) -> Result<(), String> {
                 pitch_half_height,
                 goal_half_height,
                 kick_margin,
+                stamina_kick_enabled,
+                sprint_accel_mult,
+                kick_power_mults,
             } => {
                 team = if t == 0 { Team::Red } else { Team::Blue };
                 team_size = ts.clamp(1, MAX_PLAYERS / 2);
@@ -781,6 +821,9 @@ pub fn serve_builtin_bot_stdio(bot_name: &str) -> Result<(), String> {
                 cfg.pitch_half_height = pitch_half_height;
                 cfg.goal_half_height = goal_half_height;
                 cfg.kick_margin = kick_margin;
+                cfg.stamina_kick_enabled = stamina_kick_enabled;
+                cfg.sprint_accel_mult = sprint_accel_mult;
+                cfg.kick_power_mults = kick_power_mults;
                 controllers.clear();
 
                 let reply = BotMessage::Ready {

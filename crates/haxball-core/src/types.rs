@@ -34,6 +34,20 @@ impl PlayerInput {
     pub const LEFT: u8 = 1 << 2;
     pub const RIGHT: u8 = 1 << 3;
     pub const KICK: u8 = 1 << 4;
+    /// Bit 5: Sprint modifier (only active when `StadiumConfig::stamina_kick_enabled` is true).
+    pub const SPRINT: u8 = 1 << 5;
+    /// Bits 6..=7: 2-bit kick power tier (only active when `stamina_kick_enabled` is true).
+    pub const KICK_POWER_SHIFT: u8 = 6;
+    pub const KICK_POWER_MASK: u8 = 0b11 << Self::KICK_POWER_SHIFT;
+
+    /// Kick power tier `00` (default for legacy bots): Standard `1.00x`.
+    pub const KICK_POWER_STANDARD: u8 = 0;
+    /// Kick power tier `01`: Soft / touch pass (`0.40x`).
+    pub const KICK_POWER_SOFT: u8 = 1;
+    /// Kick power tier `10`: Medium / driven pass (`0.70x`).
+    pub const KICK_POWER_MEDIUM: u8 = 2;
+    /// Kick power tier `11`: Power / rocket shot (`1.30x`).
+    pub const KICK_POWER_POWER: u8 = 3;
 
     #[inline]
     pub const fn new(bits: u8) -> Self {
@@ -43,6 +57,24 @@ impl PlayerInput {
     #[inline]
     pub const fn has(self, flag: u8) -> bool {
         (self.0 & flag) != 0
+    }
+
+    /// Returns true if the sprint bit (bit 5) is set.
+    #[inline]
+    pub const fn is_sprinting(self) -> bool {
+        self.has(Self::SPRINT)
+    }
+
+    /// Returns the 2-bit kick power tier (`0..=3`: Standard, Soft, Medium, Power).
+    #[inline]
+    pub const fn kick_power_tier(self) -> u8 {
+        (self.0 & Self::KICK_POWER_MASK) >> Self::KICK_POWER_SHIFT
+    }
+
+    /// Constructs a `PlayerInput` with explicit kick power tier (`0..=3`) applied to base bits.
+    #[inline]
+    pub const fn with_kick_power(base_bits: u8, tier: u8) -> Self {
+        Self((base_bits & !Self::KICK_POWER_MASK) | ((tier & 0b11) << Self::KICK_POWER_SHIFT))
     }
 
     /// Computes normalized movement direction vector (Y-down screen coordinates: UP is -Y).
@@ -241,6 +273,10 @@ pub struct PlayerObservation {
     pub is_kicking: bool,
     pub kick_cooldown: u8,
     pub kick_flash: u8,
+    /// Normalized stamina in `0.0..=1.0` (always `1.0` when `stamina_kick_enabled` is false).
+    pub stamina: f32,
+    /// Last executed kick power tier (`0..=3`: Standard, Soft, Medium, Power).
+    pub last_kick_power: u8,
 }
 
 /// Sanitized read-only state snapshot exposed to bots, RL environments, and renderers.

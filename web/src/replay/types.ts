@@ -21,6 +21,7 @@ export interface ReplayMetadata {
   matchDurationTicks: number;
   scoreLimit: number;
   kickoffJitter?: number;
+  staminaKickEnabled?: boolean;
   redTeam: string;
   blueTeam: string;
   finalScore: [number, number];
