@@ -1,0 +1,229 @@
+# HaxBall Engine, Playground, Headless Bot Arena & MARL Platform
+
+A deterministic 60 Hz 2D circle-physics **HaxBall** engine written in Rust, compiled to WebAssembly for an interactive browser Playground & Replay Theater, and packaged with a multi-threaded headless CLI, a language-agnostic batched stdio IPC runner, a PyO3 + Rayon vectorized Python RL environment, and a headless 60 FPS MP4 video exporter.
+
+---
+
+## Key Features
+
+- **Deterministic Core Engine (`crates/haxball-core`)**:
+  - Bit-exact 60 Hz `f32` physics simulation with elastic disc-to-disc and disc-to-wall collisions, kicking mechanics, kickoff barriers, goalposts, and goal detection.
+  - Supports **1v1 through 6v6** (`--team-size 1..=6`) across three stadium presets:
+    - `classic` (`740x340` playable pitch, `840x400` outer arena, `128`-unit goal mouths) — 1v1 / 2v2
+    - `big` (`1100x480` playable pitch, `1200x540` outer arena, `160`-unit goal mouths) — 3v3 / 4v4
+    - `huge` (`1500x640` playable pitch, `1620x720` outer arena, `210`-unit goal mouths) — 5v5 / 6v6
+  - Optional deterministic **SplitMix64 kickoff jitter** (`--jitter 0..=40`) to break symmetry in self-play and multi-seed evaluation.
+  - Compact, bit-exact `.replay.json` format with FNV-1a state-hash verification.
+- **Browser App (`web/` + `crates/haxball-wasm`)**:
+  - **Playground**: Real-time 60 Hz Canvas gameplay with 2-player local controls (`WASD + Space` vs `Arrows + Enter`), stadium/team switching, and live physics tuning sliders.
+  - **Replay Theater**: Load any `.replay.json` (or select bundled tournament highlights), scrub via periodic keyframes, jump to goal markers, verify bit-exact Wasm state hashes, and export WebM clips.
+- **Headless Runner & Video Exporter (`crates/haxball-cli`)**:
+  - **Pure-Rust Rayon Tournaments**: Parallel round-robin matches across built-in Rust bots (`idle`, `chaser`, `goalie`, `faulty`) with structured JSON telemetry and selective replay saving (`none`, `losses`, `goals`, `all`).
+  - **Batched NDJSON Stdio IPC (`ipc-match`)**: Language-agnostic 1-process-per-team protocol stepping multiple concurrent matches per tick over stdin/stdout with per-batch timeout guards and fault accounting (supports Python, Rust via `bot-stdio`, or any executable).
+  - **Headless 60 FPS MP4 Export (`export-video`)**: Renders `.replay.json` files headlessly via `tiny-skia` + `ffmpeg` into crisp H.264 `.mp4` videos.
+- **High-Throughput Python MARL (`crates/haxball-py` + `python/haxball_rl/`)**:
+  - PyO3 + Rayon `VecHaxBallEnv` executing hundreds of parallel environments in Rust with zero-copy NumPy arrays and Gymnasium / self-play wrappers.
+
+---
+
+## Repository Structure
+
+```text
+haxball/
+├── crates/
+│   ├── haxball-core/      # Deterministic 60 Hz physics engine & replay format
+│   ├── haxball-wasm/      # wasm-bindgen bindings for the browser app
+│   ├── haxball-cli/       # Headless match, Rayon tournament, IPC runner & MP4 exporter
+│   └── haxball-py/        # PyO3 + Rayon multi-threaded VecHaxBallEnv
+├── web/                   # Vite + TypeScript Canvas Playground & Replay Theater
+├── python/haxball_rl/     # Gymnasium & self-play wrappers + throughput benchmark
+├── bots/
+│   ├── python/            # Reference Python IPC bot
+│   ├── tournament_v0/     # 5v5 RL vs Heuristic bots & tournament_v0 README
+│   └── tournament_v1/     # 16-team AI-coached heuristic bots & tournament_v1 README
+└── scripts/
+    └── run_bracket_round.py  # Reusable single-elimination bracket runner (paired legs + tiebreakers)
+```
+
+---
+
+## Prerequisites & Building
+
+- **Rust** (`cargo`, `rustc`) — core engine, CLI, Wasm, and Python extension
+- **Node.js & npm** + **`wasm-pack`** — browser Playground & Replay Theater
+- **`ffmpeg`** — required only for `haxball-cli export-video`
+- **Python 3.10+** + **`maturin`** — required for Python bots and `haxball_py` MARL `VecEnv`
+
+Build the release CLI binary:
+
+```bash
+cargo build --release -p haxball-cli
+```
+
+Run the Rust unit test suite:
+
+```bash
+cargo test
+```
+
+---
+
+## Running in the Browser (Playground & Replay Theater)
+
+1. Compile the WebAssembly package into `web/src/wasm-pkg`:
+
+   ```bash
+   cd web
+   npm install
+   npm run build:wasm
+   ```
+
+2. Start the Vite dev server:
+
+   ```bash
+   npm run dev -- --host 127.0.0.1 --port 5173
+   ```
+
+3. Open `http://127.0.0.1:5173/` in your browser:
+   - **Playground tab**: Play locally (Red: `WASD` + `Space`/`X`, Blue: `Arrows` + `Enter`/`R-Shift`), switch stadium presets (`classic`, `big`, `huge`), or tweak live physics parameters.
+   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0` and `tournament_v1` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
+
+---
+
+## Running Headlessly
+
+### 1. Single Pure-Rust Match (`match`)
+
+Run a deterministic match between built-in Rust bots (`idle`, `chaser`, `goalie`, `faulty`) and save a `.replay.json`:
+
+```bash
+target/release/haxball-cli match \
+  --red chaser \
+  --blue goalie \
+  --preset big \
+  --team-size 3 \
+  --seed 42 \
+  --out replays/sample_3v3.replay.json
+```
+
+### 2. Parallel Round-Robin Tournament (`tournament`)
+
+Run multi-threaded Rayon round-robin matches across built-in bots with structured JSON telemetry:
+
+```bash
+target/release/haxball-cli tournament \
+  --bots idle,chaser,goalie \
+  --seeds 10 \
+  --preset huge \
+  --team-size 5 \
+  --jitter 15 \
+  --out-dir replays/rust_rr \
+  --save-replays goals \
+  --stats-out replays/rust_rr/stats.json
+```
+
+### 3. External Team Bots via Batched NDJSON IPC (`ipc-match` & `bot-stdio`)
+
+Pit any two external team executables (Python, Rust, C++, etc.) against each other in parallel batches. Each process receives batched observations over `stdin` and returns team actions over `stdout`:
+
+```bash
+# Example: Tournament v1 Finalists (5v5 on huge stadium, 10 matches in batches of 10)
+target/release/haxball-cli ipc-match \
+  --red-cmd ".venv/bin/python bots/tournament_v1/team_08/bot.py" \
+  --blue-cmd ".venv/bin/python bots/tournament_v1/team_06/bot.py" \
+  --preset huge \
+  --team-size 5 \
+  --matches 10 \
+  --batch-size 10 \
+  --seed 4001 \
+  --max-ticks 10800 \
+  --timeout-ms 250 \
+  --out-dir replays/custom_series \
+  --save-replays all \
+  --stats-out replays/custom_series/stats.json
+```
+
+You can also run a built-in Rust bot as a standalone IPC process using `bot-stdio` (useful as a fast sparring partner):
+
+```bash
+target/release/haxball-cli ipc-match \
+  --red-cmd ".venv/bin/python bots/tournament_v1/team_08/bot.py" \
+  --blue-cmd "target/release/haxball-cli bot-stdio --bot goalie" \
+  --preset huge \
+  --team-size 5 \
+  --matches 10 \
+  --batch-size 10
+```
+
+### 4. Single-Elimination Bracket Runner (`scripts/run_bracket_round.py`)
+
+Run a full bracket round with side-swapped paired legs, automatic 2-match sudden-death tiebreakers, per-round JSON summaries, and automatic highlight selection:
+
+```bash
+.venv/bin/python scripts/run_bracket_round.py \
+  --round-name my_round \
+  --matchups path/to/matchups.json \
+  --out-dir replays/my_round \
+  --base-seed 1001 \
+  --matches-per-leg 5 \
+  --max-ticks 10800 \
+  --timeout-ms 250
+```
+
+### 5. Replay Determinism Verification (`verify`)
+
+Re-simulate any `.replay.json` in Rust and confirm bit-exact FNV-1a state hash equality:
+
+```bash
+target/release/haxball-cli verify --replay replays/sample_3v3.replay.json
+```
+
+### 6. Headless 60 FPS MP4 Video Export (`export-video`)
+
+Render any `.replay.json` directly to an H.264 `.mp4` video without opening a browser:
+
+```bash
+target/release/haxball-cli export-video \
+  --replay web/public/replays/t1_r4_final_cholismo_1_0_bavaria.replay.json \
+  --out replays/final_highlight.mp4 \
+  --width 1280 \
+  --height 720
+```
+
+### 7. High-Throughput Python MARL `VecEnv` (`haxball-py`)
+
+Build and install the PyO3 + Rayon extension into your virtual environment, then run the throughput benchmark or train RL policies:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install maturin numpy gymnasium pytest torch
+.venv/bin/maturin develop --release -m crates/haxball-py/Cargo.toml
+
+# Benchmark vectorized environment throughput
+PYTHONPATH=python .venv/bin/python -m haxball_rl.benchmark
+```
+
+---
+
+## Tournaments Held So Far
+
+All tournaments are played **5v5** on the `huge` stadium preset (`1500x640` playable pitch, `210`-unit goal mouths, `10,800`-tick / 3-minute matches) with paired side-swapped legs and zero protocol faults.
+
+### Tournament v0 — RL vs. Hand-Crafted Heuristics (`bots/tournament_v0/`)
+
+A 2-arm bracket comparing self-play Reinforcement Learning teams (**Option A**) against hand-crafted tactical heuristic teams (**Option B**), culminating in a 20-match Grand Final.
+
+- **Option A Final (RL)**: `TeamAlphaRL` defeated `TeamBetaRL` **`13W–6D–1L` (`25–1`)**
+- **Option B Final (Heuristic)**: `TeamBetaHeuristic` defeated `TeamAlphaHeuristic` **`15W–4D–1L` (`24–4`)**
+- **Grand Final (RL vs. Heuristic)**: **`TeamBetaHeuristic`** defeated `TeamAlphaRL` **`6W–12D–2L` (`12–5`)**
+- Full write-up, architectures, and training budgets: [`bots/tournament_v0/README.md`](bots/tournament_v0/README.md)
+
+### Tournament v1 — 16-Team AI-Coached Heuristic Championship (`bots/tournament_v1/`)
+
+A 16-team, 4-round single-elimination championship where 16 independent AI Head Coach agents each researched real-world soccer/futsal tactics (budget: `10` web searches + `200` pre-tournament evaluation matches) and scouted prior-round replays between rounds (`10%` budget: `1` search + `20` matches per round), with strict source-code isolation between competing teams.
+
+- **Champion**: **`AtleticoCholismo` (`team_08`)** — Diego Simeone-inspired compact defensive block, touchline traps, and clinical counter-attacking transitions.
+- **Runner-Up**: **`BavariaSweeperFC` (`team_06`)** — Guardiola / Manuel Neuer aggressive sweeper-keeper and high-line system.
+- **Semifinalists**: `BayerWerkself13` (`team_13`) & `InterVelascoFS` (`team_10`).
+- **Championship Final (20 matches)**: **`AtleticoCholismo` `2W–18D–0L` (`2–0`)** over `BavariaSweeperFC` (`1–0` as Red, `1–0` as Blue). Across 56 total tournament matches, `AtleticoCholismo` conceded just **3 goals** (`0.054 GA/match`).
+- Full 16-team roster, bracket results, scouting adaptations, and round highlights: [`bots/tournament_v1/README.md`](bots/tournament_v1/README.md)

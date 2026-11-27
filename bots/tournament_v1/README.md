@@ -1,6 +1,6 @@
 # Tournament v1 — 16-Team Heuristic Coach Championship (`5v5`, `huge`)
 
-**Tournament v1** is a 16-team, 4-round single-elimination **5v5** HaxBall tournament played on the `huge` stadium preset (`1500x700` pitch, `300`-unit goal mouths, 180-second / `10,800`-tick matches).
+**Tournament v1** is a 16-team, 4-round single-elimination **5v5** HaxBall tournament played on the `huge` stadium preset (`1500x640` playable pitch, `210`-unit goal mouths, 180-second / `10,800`-tick matches).
 
 Unlike `tournament_v0` (which compared RL policies against hand-crafted heuristics), every team in `tournament_v1` is a pure-heuristic Python bot designed, researched, and coached by an independent AI Head Coach agent.
 
