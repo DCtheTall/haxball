@@ -38,6 +38,7 @@ pub struct GameState {
     pub stamina: [f32; MAX_PLAYERS],
     pub kick_power_armed: [u8; MAX_PLAYERS],
     pub last_kick_power: [u8; MAX_PLAYERS],
+    pub stamina_state: [u8; MAX_PLAYERS],
     pub goal_reset_timer: u16,
     pub next_kickoff_team: Team,
     pub last_touch_team: Option<Team>,
@@ -75,6 +76,7 @@ impl GameState {
             stamina: [1.0; MAX_PLAYERS],
             kick_power_armed: [0; MAX_PLAYERS],
             last_kick_power: [0; MAX_PLAYERS],
+            stamina_state: [0; MAX_PLAYERS],
             goal_reset_timer: 0,
             next_kickoff_team: Team::Red,
             last_touch_team: None,
@@ -105,6 +107,7 @@ impl GameState {
             self.stamina = [1.0; MAX_PLAYERS];
             self.kick_power_armed = [0; MAX_PLAYERS];
             self.last_kick_power = [0; MAX_PLAYERS];
+            self.stamina_state = [0; MAX_PLAYERS];
         }
     }
 
@@ -274,6 +277,7 @@ impl GameState {
             self.kick_flash[i] = 0;
             self.kick_power_armed[i] = 0;
             self.last_kick_power[i] = 0;
+            self.stamina_state[i] = 0;
             if self.tick == 0 || !self.config.stamina_kick_enabled {
                 self.stamina[i] = 1.0;
             } else {
@@ -330,15 +334,29 @@ impl GameState {
                     && !kicking_now
                     && input.is_sprinting()
                     && self.stamina[i] > self.config.min_sprint_stamina;
+                let prev_stamina = self.stamina[i];
                 if sprinting {
                     self.stamina[i] =
                         (self.stamina[i] - self.config.sprint_drain_per_tick).clamp(0.0, 1.0);
+                    self.stamina_state[i] = 1;
                 } else if is_moving {
                     self.stamina[i] =
                         (self.stamina[i] + self.config.move_stamina_delta_per_tick).clamp(0.0, 1.0);
+                    self.stamina_state[i] = if self.stamina[i] > prev_stamina + 1e-6 {
+                        2
+                    } else {
+                        0
+                    };
                 } else if !kicking_now {
                     self.stamina[i] =
                         (self.stamina[i] + self.config.idle_regen_per_tick).clamp(0.0, 1.0);
+                    self.stamina_state[i] = if self.stamina[i] > prev_stamina + 1e-6 {
+                        3
+                    } else {
+                        0
+                    };
+                } else {
+                    self.stamina_state[i] = 0;
                 }
                 let fatigue_mult = self.config.min_fatigue_accel_mult
                     + (1.0 - self.config.min_fatigue_accel_mult) * self.stamina[i];
@@ -541,6 +559,7 @@ impl GameState {
             kick_flash: 0,
             stamina: 1.0,
             last_kick_power: 0,
+            stamina_state: 0,
         }; MAX_PLAYERS];
 
         for (i, slot) in players.iter_mut().enumerate().take(self.active_players) {
@@ -558,6 +577,7 @@ impl GameState {
                 kick_flash: self.kick_flash[i],
                 stamina: self.stamina[i],
                 last_kick_power: self.last_kick_power[i],
+                stamina_state: self.stamina_state[i],
             };
         }
 
@@ -859,6 +879,7 @@ impl GameState {
         self.stamina = stamina;
         self.kick_power_armed = kick_power_armed;
         self.last_kick_power = last_kick_power;
+        self.stamina_state = [0; MAX_PLAYERS];
 
         Ok(())
     }

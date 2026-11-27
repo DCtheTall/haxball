@@ -38,6 +38,7 @@ export interface PlayerObservation extends EntityObservation {
   kickFlash: number;
   stamina: number;
   lastKickPower: number;
+  staminaState: number;
 }
 
 export interface PitchInfo {

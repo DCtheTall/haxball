@@ -29,6 +29,7 @@ struct JsPlayerObservation {
     kick_flash: u8,
     stamina: f32,
     last_kick_power: u8,
+    stamina_state: u8,
 }
 
 #[derive(Serialize)]
@@ -392,6 +393,7 @@ impl WasmGameEngine {
                 kick_flash: p.kick_flash,
                 stamina: p.stamina,
                 last_kick_power: p.last_kick_power,
+                stamina_state: p.stamina_state,
             })
             .collect();
 

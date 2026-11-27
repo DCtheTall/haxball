@@ -277,6 +277,8 @@ pub struct PlayerObservation {
     pub stamina: f32,
     /// Last executed kick power tier (`0..=3`: Standard, Soft, Medium, Power).
     pub last_kick_power: u8,
+    /// Visual stamina activity state (`0` = normal, `1` = sprinting, `2` = jog-recovering, `3` = idle-recovering).
+    pub stamina_state: u8,
 }
 
 /// Sanitized read-only state snapshot exposed to bots, RL environments, and renderers.

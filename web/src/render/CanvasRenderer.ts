@@ -315,29 +315,54 @@ export class CanvasRenderer {
       const isRed = p.team === 0;
       const label = isRed ? ++redNum : ++blueNum;
 
-      // Kick impulse flash ring
+      // Kick impulse flash ring (luminance, thickness, and radius scale with kick power tier)
       if (p.kickFlash > 0) {
         const progress = 1 - p.kickFlash / 8;
-        const alpha = (1 - progress).toFixed(2);
-        let strokeStyle = `rgba(255, 255, 255, ${alpha})`;
-        let lineWidth = 2.5;
+        const fade = 1 - progress;
         if (snapshot.staminaKickEnabled) {
+          let lum = 0.92;
+          let lineWidth = 2.7;
+          let baseR = 4;
+          let expand = 10;
+          let rgb = '255, 255, 255';
           if (p.lastKickPower === 1) {
-            strokeStyle = `rgba(147, 197, 253, ${alpha})`;
-            lineWidth = 1.8;
+            lum = 0.4;
+            lineWidth = 1.6;
+            baseR = 3;
+            expand = 6;
+            rgb = '203, 213, 225';
           } else if (p.lastKickPower === 2) {
-            strokeStyle = `rgba(226, 232, 240, ${alpha})`;
-            lineWidth = 2.3;
+            lum = 0.68;
+            lineWidth = 2.2;
+            baseR = 3.5;
+            expand = 8.5;
+            rgb = '226, 232, 240';
           } else if (p.lastKickPower === 3) {
-            strokeStyle = `rgba(250, 204, 21, ${alpha})`;
-            lineWidth = 3.8;
+            lum = 1.0;
+            lineWidth = 3.6;
+            baseR = 5;
+            expand = 13;
+            rgb = '254, 240, 138';
           }
+          if (p.lastKickPower === 3) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.radius + baseR + progress * expand + 2.5, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(250, 204, 21, ${(fade * 0.42).toFixed(2)})`;
+            ctx.lineWidth = 5.5;
+            ctx.stroke();
+          }
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.radius + baseR + progress * expand, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(${rgb}, ${(fade * lum).toFixed(2)})`;
+          ctx.lineWidth = lineWidth;
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.radius + 4 + progress * 10, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(255, 255, 255, ${fade.toFixed(2)})`;
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
         }
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius + 4 + progress * 10, 0, Math.PI * 2);
-        ctx.strokeStyle = strokeStyle;
-        ctx.lineWidth = lineWidth;
-        ctx.stroke();
       }
 
       // Disc body
@@ -350,6 +375,25 @@ export class CanvasRenderer {
       ctx.lineWidth = p.isKicking ? 3.2 : 2.2;
       ctx.strokeStyle = p.isKicking ? '#ffffff' : '#111827';
       ctx.stroke();
+
+      // Subtle edge overlay when sprinting (amber-gold) or recovering stamina (soft emerald)
+      if (snapshot.staminaKickEnabled && p.staminaState > 0) {
+        ctx.beginPath();
+        if (p.staminaState === 1) {
+          ctx.arc(p.x, p.y, p.radius + 1.8, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+          ctx.lineWidth = 2.0;
+        } else if (p.staminaState === 2) {
+          ctx.arc(p.x, p.y, p.radius + 1.5, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(74, 222, 128, 0.34)';
+          ctx.lineWidth = 1.6;
+        } else {
+          ctx.arc(p.x, p.y, p.radius + 1.7, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(74, 222, 128, 0.62)';
+          ctx.lineWidth = 2.0;
+        }
+        ctx.stroke();
+      }
 
       // Player number
       ctx.fillStyle = '#ffffff';

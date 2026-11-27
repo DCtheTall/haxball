@@ -347,26 +347,48 @@ pub fn render_frame(
     for p in obs.players.iter().take(obs.active_players) {
         if p.kick_flash > 0 {
             let prog = 1.0 - (p.kick_flash as f32 / 8.0);
-            let alpha = ((1.0 - prog) * 255.0) as u8;
-            let (flash_w, flash_col) = if stamina_enabled {
-                match p.last_kick_power {
-                    1 => (1.8, Color::from_rgba8(147, 197, 253, alpha)), // Soft
-                    2 => (2.3, Color::from_rgba8(226, 232, 240, alpha)), // Medium
-                    3 => (3.8, Color::from_rgba8(250, 204, 21, alpha)),  // Power rocket (gold)
-                    _ => (2.5, Color::from_rgba8(255, 255, 255, alpha)), // Standard
+            let fade = 1.0 - prog;
+            if stamina_enabled {
+                let (lum, flash_w, base_r, expand, rgb) = match p.last_kick_power {
+                    1 => (0.40_f32, 1.6_f32, 3.0_f32, 6.0_f32, (203u8, 213u8, 225u8)), // Soft (dim)
+                    2 => (0.68_f32, 2.2_f32, 3.5_f32, 8.5_f32, (226u8, 232u8, 240u8)), // Medium
+                    3 => (1.00_f32, 3.6_f32, 5.0_f32, 13.0_f32, (254u8, 240u8, 138u8)), // Power (blazing)
+                    _ => (0.92_f32, 2.7_f32, 4.0_f32, 10.0_f32, (255u8, 255u8, 255u8)), // Standard
+                };
+                let alpha = (fade * lum * 255.0).clamp(0.0, 255.0) as u8;
+                if p.last_kick_power == 3 {
+                    let halo_alpha = (fade * 0.42 * 255.0).clamp(0.0, 255.0) as u8;
+                    stroke_circle(
+                        pixmap,
+                        p.x,
+                        p.y,
+                        p.radius + base_r + prog * expand + 2.5,
+                        5.5,
+                        Color::from_rgba8(250, 204, 21, halo_alpha),
+                        xf,
+                    );
                 }
+                stroke_circle(
+                    pixmap,
+                    p.x,
+                    p.y,
+                    p.radius + base_r + prog * expand,
+                    flash_w,
+                    Color::from_rgba8(rgb.0, rgb.1, rgb.2, alpha),
+                    xf,
+                );
             } else {
-                (2.5, Color::from_rgba8(255, 255, 255, alpha))
-            };
-            stroke_circle(
-                pixmap,
-                p.x,
-                p.y,
-                p.radius + 4.0 + prog * 10.0,
-                flash_w,
-                flash_col,
-                xf,
-            );
+                let alpha = (fade * 255.0) as u8;
+                stroke_circle(
+                    pixmap,
+                    p.x,
+                    p.y,
+                    p.radius + 4.0 + prog * 10.0,
+                    2.5,
+                    Color::from_rgba8(255, 255, 255, alpha),
+                    xf,
+                );
+            }
         }
 
         let fill = if p.team == Team::Red {
@@ -384,6 +406,37 @@ pub fn render_frame(
         stroke_circle(pixmap, p.x, p.y, p.radius, ring_w, ring_col, xf);
 
         if stamina_enabled {
+            // Subtle edge overlay for sprinting (amber-gold) or recovering (soft emerald)
+            match p.stamina_state {
+                1 => stroke_circle(
+                    pixmap,
+                    p.x,
+                    p.y,
+                    p.radius + 1.8,
+                    2.0,
+                    Color::from_rgba8(251, 191, 36, 184),
+                    xf,
+                ),
+                2 => stroke_circle(
+                    pixmap,
+                    p.x,
+                    p.y,
+                    p.radius + 1.5,
+                    1.6,
+                    Color::from_rgba8(74, 222, 128, 88),
+                    xf,
+                ),
+                3 => stroke_circle(
+                    pixmap,
+                    p.x,
+                    p.y,
+                    p.radius + 1.7,
+                    2.0,
+                    Color::from_rgba8(74, 222, 128, 158),
+                    xf,
+                ),
+                _ => {}
+            }
             let bar_w = p.radius * 2.0;
             let bar_h = 3.5;
             let bx = p.x - bar_w * 0.5;

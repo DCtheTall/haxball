@@ -207,6 +207,7 @@ fn ipc_to_snapshot(
         kick_flash: 0,
         stamina: 1.0,
         last_kick_power: 0,
+        stamina_state: 0,
     }; MAX_PLAYERS];
 
     let active_players = (team_size * 2).min(MAX_PLAYERS);
@@ -224,6 +225,7 @@ fn ipc_to_snapshot(
             kick_flash: 0,
             stamina: p.stamina.unwrap_or(1.0),
             last_kick_power: 0,
+            stamina_state: 0,
         };
     }
 
