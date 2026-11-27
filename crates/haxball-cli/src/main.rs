@@ -1,6 +1,7 @@
 //! Headless Rust CLI for running HaxBall bot matches and round-robin tournaments.
 
 mod bot;
+mod ipc;
 mod replay;
 mod video;
 
@@ -15,6 +16,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::bot::create_bot;
+use crate::ipc::{run_batched_ipc_matches, serve_builtin_bot_stdio, BatchedIpcOptions};
 use crate::replay::{
     run_match, run_match_with_telemetry, verify_replay, MatchOptions, MatchTelemetry, ReplayFile,
     SaveReplayPolicy,
@@ -136,6 +138,60 @@ enum Commands {
         /// Video height in pixels (even integer >= 240).
         #[arg(long, default_value_t = 720)]
         height: u32,
+    },
+    /// Run a built-in Rust bot as a standalone 1-process-per-team batched NDJSON stdio bot.
+    BotStdio {
+        /// Built-in bot name (`idle`, `chaser`, `goalie`, `faulty`).
+        #[arg(long, default_value = "goalie")]
+        bot: String,
+    },
+    /// Run parallel batched matches between two external team processes over NDJSON stdin/stdout.
+    IpcMatch {
+        /// Command to launch the Red team process (e.g. `python3 bots/python/chaser_bot.py`).
+        #[arg(long)]
+        red_cmd: String,
+        /// Command to launch the Blue team process.
+        #[arg(long)]
+        blue_cmd: String,
+        /// Total number of seeded matches to run.
+        #[arg(long, default_value_t = 4)]
+        matches: u64,
+        /// Number of matches to step concurrently per IPC batch.
+        #[arg(long, default_value_t = 4)]
+        batch_size: usize,
+        /// Starting seed (matches use `seed..seed+matches`).
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Players per team (1 for 1v1, 2 for 2v2, 3 for 3v3).
+        #[arg(long, default_value_t = 1)]
+        team_size: usize,
+        /// Stadium preset (`classic` or `big`).
+        #[arg(long, default_value = "classic")]
+        preset: String,
+        /// Optional match duration in ticks.
+        #[arg(long)]
+        max_ticks: Option<u32>,
+        /// Optional score limit.
+        #[arg(long)]
+        score_limit: Option<u8>,
+        /// Optional deterministic kickoff jitter in world units (0..=40).
+        #[arg(long, default_value_t = 0.0)]
+        jitter: f32,
+        /// Per-batch reply timeout in milliseconds.
+        #[arg(long, default_value_t = 100)]
+        timeout_ms: u64,
+        /// Initial bot process handshake timeout in milliseconds.
+        #[arg(long, default_value_t = 5000)]
+        init_timeout_ms: u64,
+        /// Directory to save `.replay.json` files (optional).
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// Which replays to save when `--out-dir` is set (`none`, `losses`, `goals`, `all`).
+        #[arg(long, default_value = "goals")]
+        save_replays: String,
+        /// Optional path to write structured JSON telemetry report.
+        #[arg(long)]
+        stats_out: Option<PathBuf>,
     },
 }
 
@@ -456,6 +512,161 @@ fn main() -> Result<(), String> {
                 start.elapsed().as_secs_f64()
             );
         }
+        Commands::BotStdio { bot } => {
+            serve_builtin_bot_stdio(&bot)?;
+        }
+        Commands::IpcMatch {
+            red_cmd,
+            blue_cmd,
+            matches,
+            batch_size,
+            seed,
+            team_size,
+            preset,
+            max_ticks,
+            score_limit,
+            jitter,
+            timeout_ms,
+            init_timeout_ms,
+            out_dir,
+            save_replays,
+            stats_out,
+        } => {
+            if matches == 0 {
+                return Err("--matches must be at least 1".to_string());
+            }
+            if batch_size == 0 {
+                return Err("--batch-size must be at least 1".to_string());
+            }
+            let team_size = validate_team_size(team_size)?;
+            let preset = normalize_preset(&preset)?;
+            let kickoff_jitter = validate_jitter(jitter)?;
+            let save_policy = SaveReplayPolicy::parse(&save_replays)?;
+            if let Some(ref dir) = out_dir {
+                fs::create_dir_all(dir).map_err(|e| format!("failed to create out_dir: {e}"))?;
+            }
+
+            let seeds: Vec<u64> = (0..matches).map(|i| seed.wrapping_add(i)).collect();
+            let record_replays = out_dir.is_some() && save_policy != SaveReplayPolicy::None;
+
+            let opts = BatchedIpcOptions {
+                seeds,
+                batch_size,
+                team_size,
+                preset,
+                max_ticks,
+                score_limit,
+                kickoff_jitter,
+                keyframe_interval: crate::replay::DEFAULT_KEYFRAME_INTERVAL,
+                record_replays,
+                tick_timeout_ms: timeout_ms,
+                init_timeout_ms,
+            };
+
+            let wall_start = Instant::now();
+            let (red_name, blue_name, outcomes) =
+                run_batched_ipc_matches(&red_cmd, &blue_cmd, &opts)?;
+            let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
+
+            let mut standings: BTreeMap<String, BotStats> = BTreeMap::new();
+            let mut total_ticks = 0u64;
+            let mut all_telemetry = Vec::with_capacity(outcomes.len());
+            let mut saved_count = 0usize;
+
+            let red_key = format!("{red_name} (Red)");
+            let blue_key = format!("{blue_name} (Blue)");
+
+            for outcome in outcomes {
+                let t = &outcome.telemetry;
+                total_ticks += u64::from(t.total_ticks);
+
+                {
+                    let r = standings.entry(red_key.clone()).or_default();
+                    r.played += 1;
+                    r.goals_for += u32::from(t.final_score[0]);
+                    r.goals_against += u32::from(t.final_score[1]);
+                    r.faults += t.red_faults;
+                    if t.final_score[0] > t.final_score[1] {
+                        r.wins += 1;
+                    } else if t.final_score[0] < t.final_score[1] {
+                        r.losses += 1;
+                    } else {
+                        r.draws += 1;
+                    }
+                }
+                {
+                    let b = standings.entry(blue_key.clone()).or_default();
+                    b.played += 1;
+                    b.goals_for += u32::from(t.final_score[1]);
+                    b.goals_against += u32::from(t.final_score[0]);
+                    b.faults += t.blue_faults;
+                    if t.final_score[1] > t.final_score[0] {
+                        b.wins += 1;
+                    } else if t.final_score[1] < t.final_score[0] {
+                        b.losses += 1;
+                    } else {
+                        b.draws += 1;
+                    }
+                }
+
+                if let (Some(ref dir), Some(ref replay)) = (&out_dir, &outcome.replay) {
+                    if save_policy.should_save(t.final_score) {
+                        let file_name = format!("ipc_match_seed{}.replay.json", t.seed);
+                        let path = dir.join(file_name);
+                        let json = serde_json::to_string(replay)
+                            .map_err(|e| format!("failed to serialize replay: {e}"))?;
+                        fs::write(&path, json)
+                            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+                        saved_count += 1;
+                    }
+                }
+
+                all_telemetry.push(outcome.telemetry);
+            }
+
+            let total_matches = all_telemetry.len();
+            let ticks_per_sec = if wall_ms > 0.0 {
+                (total_ticks as f64) / (wall_ms / 1000.0)
+            } else {
+                0.0
+            };
+
+            println!(
+                "\nBatched IPC Complete (batch_size={batch_size}): {total_matches} matches, {total_ticks} ticks in {:.2} ms ({:.0} ticks/sec)",
+                wall_ms, ticks_per_sec
+            );
+            for (name, st) in &standings {
+                println!(
+                    "  {:<26} W:{} D:{} L:{}  GF:{} GA:{}  Faults:{}",
+                    name, st.wins, st.draws, st.losses, st.goals_for, st.goals_against, st.faults
+                );
+            }
+            if let Some(ref dir) = out_dir {
+                println!("Saved {saved_count} replay(s) -> {}", dir.display());
+            }
+
+            if let Some(stats_path) = stats_out {
+                if let Some(parent) = stats_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("failed to create stats dir: {e}"))?;
+                    }
+                }
+                let report = TournamentReport {
+                    total_matches,
+                    total_ticks,
+                    wall_ms,
+                    ticks_per_sec,
+                    standings,
+                    matches: all_telemetry,
+                };
+                let json = serde_json::to_string_pretty(&report)
+                    .map_err(|e| format!("failed to serialize stats: {e}"))?;
+                fs::write(&stats_path, json)
+                    .map_err(|e| format!("failed to write stats file: {e}"))?;
+                println!("Saved telemetry -> {}", stats_path.display());
+            }
+        }
     }
 
     Ok(())
@@ -712,5 +923,79 @@ mod tests {
             out_rec.telemetry.final_state_hash
         );
         assert_eq!(out_norec.telemetry.red_kicks, out_rec.telemetry.red_kicks);
+    }
+
+    #[test]
+    fn split_command_handles_quotes_and_rejects_empty() {
+        assert_eq!(
+            crate::ipc::split_command("python3 \"bots/my bot.py\" --flag 'a b'").unwrap(),
+            vec!["python3", "bots/my bot.py", "--flag", "a b"]
+        );
+        assert!(crate::ipc::split_command("   ").is_err());
+        assert!(crate::ipc::split_command("python3 \"unterminated").is_err());
+    }
+
+    #[test]
+    fn batched_ipc_python_bot_runs_parallel_matches_and_verifies() {
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bots/python/chaser_bot.py");
+        let cmd = format!("python3 \"{}\"", script.display());
+        let opts = BatchedIpcOptions {
+            seeds: vec![1, 2, 3, 4],
+            batch_size: 2,
+            team_size: 2,
+            preset: "big".to_string(),
+            max_ticks: Some(120),
+            score_limit: Some(3),
+            kickoff_jitter: 8.0,
+            keyframe_interval: 60,
+            record_replays: true,
+            tick_timeout_ms: 500,
+            init_timeout_ms: 5000,
+        };
+        let (red_name, blue_name, outcomes) = run_batched_ipc_matches(&cmd, &cmd, &opts).unwrap();
+        assert_eq!(red_name, "PythonChaserBot");
+        assert_eq!(blue_name, "PythonChaserBot");
+        assert_eq!(outcomes.len(), 4);
+        for outcome in &outcomes {
+            assert_eq!(outcome.telemetry.red_faults, 0);
+            assert_eq!(outcome.telemetry.blue_faults, 0);
+            assert_eq!(outcome.telemetry.total_ticks, 120);
+            verify_replay(outcome.replay.as_ref().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn batched_ipc_hung_bot_does_not_deadlock_pipe_and_verifies_replay() {
+        // Hung bot sends `ready` once, then sleeps without reading stdin
+        let hung_cmd = r#"python3 -c "import sys,time; sys.stdin.readline(); print('{\"type\":\"ready\",\"teamName\":\"HungBot\"}', flush=True); time.sleep(30)""#;
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bots/python/chaser_bot.py");
+        let good_cmd = format!("python3 \"{}\"", script.display());
+
+        // 40 ticks * batch_size 4 * 3v3 > 64 KB of StepBatch JSON -> exceeds 16 KB macOS pipe buffer
+        let opts = BatchedIpcOptions {
+            seeds: vec![1, 2, 3, 4],
+            batch_size: 4,
+            team_size: 3,
+            preset: "big".to_string(),
+            max_ticks: Some(40),
+            score_limit: Some(3),
+            kickoff_jitter: 0.0,
+            keyframe_interval: 20,
+            record_replays: true,
+            tick_timeout_ms: 5,
+            init_timeout_ms: 5000,
+        };
+        let (red_name, blue_name, outcomes) =
+            run_batched_ipc_matches(hung_cmd, &good_cmd, &opts).unwrap();
+        assert_eq!(red_name, "HungBot");
+        assert_eq!(blue_name, "PythonChaserBot");
+        assert_eq!(outcomes.len(), 4);
+        for outcome in &outcomes {
+            assert_eq!(outcome.telemetry.red_faults, 40);
+            assert_eq!(outcome.telemetry.total_ticks, 40);
+            verify_replay(outcome.replay.as_ref().unwrap()).unwrap();
+        }
     }
 }
