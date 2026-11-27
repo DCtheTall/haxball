@@ -1,0 +1,16 @@
+[package]
+name = "haxball-py"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "High-throughput PyO3 + Rayon batched Python environment for haxball-core"
+
+[lib]
+name = "haxball_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+haxball-core = { path = "../haxball-core" }
+numpy = "0.27"
+pyo3 = { version = "0.27", features = ["extension-module"] }
+rayon = "1.10"

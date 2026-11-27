@@ -1,5 +1,5 @@
 # Rust
-/target
+target/
 Cargo.lock
 
 # Node / Web
@@ -9,10 +9,12 @@ web/src/wasm-pkg/
 
 # Python
 .venv/
+.pytest_cache/
 __pycache__/
 *.pyc
 *.so
 *.pyd
+*.egg-info/
 
 # Media / Replays
 *.mp4

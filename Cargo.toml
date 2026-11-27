@@ -5,6 +5,9 @@ members = [
     "crates/haxball-wasm",
     "crates/haxball-cli",
 ]
+exclude = [
+    "crates/haxball-py",
+]
 
 [workspace.package]
 version = "0.1.0"
