@@ -371,6 +371,13 @@ export class CanvasRenderer {
           ctx.fillStyle = st > 0.5 ? '#22c55e' : st > 0.25 ? '#f59e0b' : '#ef4444';
           ctx.fillRect(bx, by, barW * st, barH);
         }
+        if (showDebug) {
+          ctx.fillStyle = '#f8fafc';
+          ctx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillText(`${Math.round(st * 100)}%`, p.x, by + barH + 2);
+        }
       }
 
       if (showDebug) {
@@ -423,14 +430,37 @@ export class CanvasRenderer {
       ...(stateHashHex ? [`HASH: ${stateHashHex}`] : []),
     ];
 
+    if (snapshot.staminaKickEnabled) {
+      const redSt: string[] = [];
+      const blueSt: string[] = [];
+      let rIdx = 0;
+      let bIdx = 0;
+      for (const p of snapshot.players) {
+        const pct = `${Math.round(Math.max(0, Math.min(1, p.stamina ?? 1)) * 100)}%`;
+        if (p.team === 0) {
+          redSt.push(`#${++rIdx} ${pct}`);
+        } else {
+          blueSt.push(`#${++bIdx} ${pct}`);
+        }
+      }
+      if (redSt.length > 0) lines.push(`RED STAMINA:  ${redSt.join('  ')}`);
+      if (blueSt.length > 0) lines.push(`BLUE STAMINA: ${blueSt.join('  ')}`);
+    }
+
     ctx.save();
+    ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
+    let maxTextW = 325;
+    for (const line of lines) {
+      maxTextW = Math.max(maxTextW, ctx.measureText(line).width);
+    }
+    const boxW = Math.ceil(maxTextW + 20);
+
     ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
     ctx.beginPath();
-    ctx.roundRect(12, 12, 345, lines.length * 18 + 14, 8);
+    ctx.roundRect(12, 12, boxW, lines.length * 18 + 14, 8);
     ctx.fill();
 
     ctx.fillStyle = '#a7f3d0';
-    ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     lines.forEach((line, idx) => {
