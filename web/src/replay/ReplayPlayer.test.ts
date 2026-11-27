@@ -55,10 +55,18 @@ describe('ReplayPlayer helpers', () => {
     expect(valid.preset).toBe('classic');
     expect(valid.teamSize).toBe(1);
 
+    // 3v3 replay: 2 ticks * 6 players = 12 zero bytes -> "AAAAAAAAAAAAAAAA"
+    const valid3v3 = makeMinimalReplay({ teamSize: 3, stadiumPreset: 'big' });
+    valid3v3.inputsB64 = 'AAAAAAAAAAAAAAAA';
+    const decoded3v3 = validateAndDecodeReplay(valid3v3);
+    expect(decoded3v3.teamSize).toBe(3);
+    expect(decoded3v3.preset).toBe('big');
+    expect(decoded3v3.rawInputs.length).toBe(12);
+
     expect(() => validateAndDecodeReplay(makeMinimalReplay({ version: 2 }))).toThrow(
       /Unsupported replay version/,
     );
-    expect(() => validateAndDecodeReplay(makeMinimalReplay({ teamSize: 3 }))).toThrow(
+    expect(() => validateAndDecodeReplay(makeMinimalReplay({ teamSize: 4 }))).toThrow(
       /Invalid teamSize/,
     );
     expect(() => validateAndDecodeReplay(makeMinimalReplay({ totalTicks: 10 }))).toThrow(

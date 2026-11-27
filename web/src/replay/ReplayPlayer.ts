@@ -42,7 +42,7 @@ export function validateAndDecodeReplay(replay: ReplayFile): {
   rawInputs: Uint8Array;
   keyframes: DecodedKeyframe[];
   preset: StadiumPreset;
-  teamSize: 1 | 2;
+  teamSize: 1 | 2 | 3;
 } {
   if (!replay || typeof replay !== 'object' || !replay.metadata) {
     throw new Error('Invalid replay file: missing metadata');
@@ -51,8 +51,8 @@ export function validateAndDecodeReplay(replay: ReplayFile): {
   if (m.version !== REPLAY_FORMAT_VERSION) {
     throw new Error(`Unsupported replay version ${m.version} (expected ${REPLAY_FORMAT_VERSION})`);
   }
-  if (m.teamSize !== 1 && m.teamSize !== 2) {
-    throw new Error(`Invalid teamSize ${m.teamSize} (expected 1 or 2)`);
+  if (m.teamSize !== 1 && m.teamSize !== 2 && m.teamSize !== 3) {
+    throw new Error(`Invalid teamSize ${m.teamSize} (expected 1, 2, or 3)`);
   }
   if (!Number.isInteger(m.totalTicks) || m.totalTicks < 0) {
     throw new Error(`Invalid totalTicks ${m.totalTicks}`);
@@ -102,7 +102,7 @@ export class ReplayPlayer {
   private readonly keyframes: DecodedKeyframe[];
   private readonly stride: number;
   private readonly preset: StadiumPreset;
-  private readonly teamSize: 1 | 2;
+  private readonly teamSize: 1 | 2 | 3;
   private currentTick = 0;
 
   private constructor(
@@ -111,7 +111,7 @@ export class ReplayPlayer {
     rawInputs: Uint8Array,
     keyframes: DecodedKeyframe[],
     preset: StadiumPreset,
-    teamSize: 1 | 2,
+    teamSize: 1 | 2 | 3,
   ) {
     this.replay = replay;
     this.engine = engine;

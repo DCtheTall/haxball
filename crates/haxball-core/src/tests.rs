@@ -297,10 +297,47 @@ fn snapshot_load_validates_errors_and_clears_inactive_slots() {
     // Load 1v1 snapshot into a 2v2 state and verify inactive slots are cleared cleanly
     target.load_bytes(&valid_bytes).unwrap();
     assert_eq!(target.active_players, 2);
-    assert_eq!(target.players[2], Disk::default());
-    assert_eq!(target.players[3], Disk::default());
+    for slot in &target.players[2..] {
+        assert_eq!(*slot, Disk::default());
+    }
     assert_eq!(target.to_bytes(), valid_bytes);
     assert_eq!(target.state_hash(), s_1v1.state_hash());
+
+    // Verify backwards compatibility with legacy 4-slot HXB1 snapshots for <= 2v2
+    let legacy_bytes = &valid_bytes[..40 + 4 * 21];
+    let mut legacy_target = GameState::new(44, 3);
+    legacy_target.load_bytes(legacy_bytes).unwrap();
+    assert_eq!(legacy_target.active_players, 2);
+    assert_eq!(legacy_target.state_hash(), s_1v1.state_hash());
+
+    // Verify 3v3 spawns 6 active players in-bounds, non-overlapping, and round-trips cleanly
+    let mut s_3v3 = GameState::with_config(33, 3, StadiumConfig::big());
+    assert_eq!(s_3v3.active_players, 6);
+    assert_eq!(s_3v3.team_size, 3);
+    for i in 0..6 {
+        let p = s_3v3.players[i];
+        assert!(p.pos.x.abs() + p.radius <= s_3v3.config.pitch_half_width);
+        assert!(p.pos.y.abs() + p.radius <= s_3v3.config.pitch_half_height);
+        for j in (i + 1)..6 {
+            let d = (s_3v3.players[j].pos - p.pos).length();
+            assert!(d >= p.radius * 2.0, "3v3 spawn overlap between {i} and {j}");
+        }
+    }
+    let inputs_3v3 = [
+        PlayerInput(PlayerInput::RIGHT),
+        PlayerInput(PlayerInput::RIGHT | PlayerInput::DOWN),
+        PlayerInput(PlayerInput::RIGHT | PlayerInput::UP),
+        PlayerInput(PlayerInput::LEFT),
+        PlayerInput(PlayerInput::LEFT | PlayerInput::DOWN),
+        PlayerInput(PlayerInput::LEFT | PlayerInput::UP),
+    ];
+    for _ in 0..60 {
+        s_3v3.step(&inputs_3v3);
+    }
+    let snap_3v3 = s_3v3.to_bytes();
+    let mut restored_3v3 = GameState::with_config(33, 3, StadiumConfig::big());
+    restored_3v3.load_bytes(&snap_3v3).unwrap();
+    assert_eq!(restored_3v3.state_hash(), s_3v3.state_hash());
 }
 
 #[test]

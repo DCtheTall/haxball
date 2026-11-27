@@ -67,6 +67,64 @@ impl Default for ChaserBot {
     }
 }
 
+/// Computes chasing & goal-aligned striking input for a single player.
+fn chaser_player_input(
+    state: &ObservationSnapshot,
+    player_idx: usize,
+    slot_idx: usize,
+    attack_dir: f32,
+    kick_margin: f32,
+) -> PlayerInput {
+    let p = &state.players[player_idx];
+    let opp_goal_x = attack_dir * state.pitch_half_width;
+
+    // Aim slightly toward a goal corner when the ball is centered to beat a stationary defender
+    let target_goal_y = if state.ball.y.abs() < 12.0 {
+        if slot_idx.is_multiple_of(2) {
+            28.0
+        } else {
+            -28.0
+        }
+    } else {
+        0.0
+    };
+
+    let gx = opp_goal_x - state.ball.x;
+    let gy = target_goal_y - state.ball.y;
+    let g_len = (gx * gx + gy * gy).sqrt().max(1e-4);
+    let aim_nx = gx / g_len;
+    let aim_ny = gy / g_len;
+
+    // Ideal strike position slightly behind the ball along the goal-aim line
+    let strike_offset = p.radius + state.ball.radius * 0.7;
+    let approach_x = state.ball.x - aim_nx * strike_offset;
+    let approach_y = state.ball.y - aim_ny * strike_offset;
+
+    let dx_ball = state.ball.x - p.x;
+    let dy_ball = state.ball.y - p.y;
+    let dist_sq = dx_ball * dx_ball + dy_ball * dy_ball;
+    let kick_range = p.radius + state.ball.radius + kick_margin;
+
+    let behind_ball = (state.ball.x - p.x) * attack_dir > -2.0;
+    let (tx, ty) = if behind_ball {
+        let perp_err = ((p.x - state.ball.x) * (-aim_ny) + (p.y - state.ball.y) * aim_nx).abs();
+        if perp_err < 10.0 {
+            (state.ball.x, state.ball.y)
+        } else {
+            (approach_x, approach_y)
+        }
+    } else {
+        let y_offset = if p.y <= state.ball.y { -28.0 } else { 28.0 };
+        (approach_x, state.ball.y + y_offset)
+    };
+
+    let mut bits = move_bits_toward(tx - p.x, ty - p.y, 2.5);
+    if dist_sq <= kick_range * kick_range && (dx_ball * attack_dir) > 0.0 && p.kick_cooldown == 0 {
+        bits |= PlayerInput::KICK;
+    }
+    PlayerInput::new(bits)
+}
+
 impl TeamController for ChaserBot {
     fn team_name(&self) -> &str {
         "ChaserBot"
@@ -86,59 +144,14 @@ impl TeamController for ChaserBot {
             -1.0_f32
         };
 
-        let opp_goal_x = attack_dir * state.pitch_half_width;
-
         for (slot_idx, out) in out_inputs.iter_mut().enumerate().take(team_size) {
-            let p = &state.players[base_idx + slot_idx];
-            // Aim slightly toward a goal corner when the ball is centered to beat a stationary defender
-            let target_goal_y = if state.ball.y.abs() < 12.0 {
-                if slot_idx.is_multiple_of(2) {
-                    28.0
-                } else {
-                    -28.0
-                }
-            } else {
-                0.0
-            };
-
-            let gx = opp_goal_x - state.ball.x;
-            let gy = target_goal_y - state.ball.y;
-            let g_len = (gx * gx + gy * gy).sqrt().max(1e-4);
-            let aim_nx = gx / g_len;
-            let aim_ny = gy / g_len;
-
-            // Ideal strike position slightly behind the ball along the goal-aim line
-            let strike_offset = p.radius + state.ball.radius * 0.7;
-            let approach_x = state.ball.x - aim_nx * strike_offset;
-            let approach_y = state.ball.y - aim_ny * strike_offset;
-
-            let dx_ball = state.ball.x - p.x;
-            let dy_ball = state.ball.y - p.y;
-            let dist_sq = dx_ball * dx_ball + dy_ball * dy_ball;
-            let kick_range = p.radius + state.ball.radius + self.kick_margin;
-
-            let behind_ball = (state.ball.x - p.x) * attack_dir > -2.0;
-            let (tx, ty) = if behind_ball {
-                let perp_err =
-                    ((p.x - state.ball.x) * (-aim_ny) + (p.y - state.ball.y) * aim_nx).abs();
-                if perp_err < 10.0 {
-                    (state.ball.x, state.ball.y)
-                } else {
-                    (approach_x, approach_y)
-                }
-            } else {
-                let y_offset = if p.y <= state.ball.y { -28.0 } else { 28.0 };
-                (approach_x, state.ball.y + y_offset)
-            };
-
-            let mut bits = move_bits_toward(tx - p.x, ty - p.y, 2.5);
-            if dist_sq <= kick_range * kick_range
-                && (dx_ball * attack_dir) > 0.0
-                && p.kick_cooldown == 0
-            {
-                bits |= PlayerInput::KICK;
-            }
-            *out = PlayerInput::new(bits);
+            *out = chaser_player_input(
+                state,
+                base_idx + slot_idx,
+                slot_idx,
+                attack_dir,
+                self.kick_margin,
+            );
         }
     }
 }
@@ -186,25 +199,31 @@ impl TeamController for GoalieBot {
         let own_goal_x = -attack_dir * state.pitch_half_width;
 
         for (slot_idx, out) in out_inputs.iter_mut().enumerate().take(team_size) {
-            let p = &state.players[base_idx + slot_idx];
+            let player_idx = base_idx + slot_idx;
+            if slot_idx > 0 {
+                // Non-keeper teammates play as full chasers (e.g., 1 goalie + 2 chasers in 3v3)
+                *out =
+                    chaser_player_input(state, player_idx, slot_idx, attack_dir, self.kick_margin);
+                continue;
+            }
+
+            let p = &state.players[player_idx];
             let dx_ball = state.ball.x - p.x;
             let dy_ball = state.ball.y - p.y;
             let dist_sq = dx_ball * dx_ball + dy_ball * dy_ball;
             let kick_range = p.radius + state.ball.radius + self.kick_margin;
 
-            let is_keeper = slot_idx == 0;
-            let ball_in_own_half = state.ball.x * attack_dir < 0.0;
             let ball_close_to_goal =
                 (state.ball.x - own_goal_x).abs() < state.pitch_half_width * 0.55;
 
-            let (tx, ty) = if is_keeper && !(ball_in_own_half && ball_close_to_goal) {
+            let (tx, ty) = if !ball_close_to_goal {
                 // Hold goal-line position clamped within goal mouth
                 let home_x = own_goal_x + attack_dir * (p.radius + 16.0);
                 let clamp_y = (state.goal_half_height - p.radius * 0.6).max(10.0);
                 let home_y = state.ball.y.clamp(-clamp_y, clamp_y);
                 (home_x, home_y)
             } else {
-                // Clear or attack: position behind the ball toward opponent goal
+                // Clear: position behind the ball toward opponent goal
                 let behind_ball = (state.ball.x - p.x) * attack_dir > -2.0;
                 if behind_ball {
                     (state.ball.x, state.ball.y)

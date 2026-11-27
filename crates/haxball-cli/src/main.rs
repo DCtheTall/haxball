@@ -55,7 +55,7 @@ enum Commands {
         /// Blue team bot name (`idle`, `chaser`, `goalie`, `faulty`).
         #[arg(long, default_value = "goalie")]
         blue: String,
-        /// Players per team (1 for 1v1, 2 for 2v2).
+        /// Players per team (1 for 1v1, 2 for 2v2, 3 for 3v3).
         #[arg(long, default_value_t = 1)]
         team_size: usize,
         /// Stadium preset (`classic` or `big`).
@@ -82,7 +82,7 @@ enum Commands {
         /// Number of seeded matches per matchup pair (both sides played).
         #[arg(long, default_value_t = 3)]
         seeds: u64,
-        /// Players per team (1 for 1v1, 2 for 2v2).
+        /// Players per team (1 for 1v1, 2 for 2v2, 3 for 3v3).
         #[arg(long, default_value_t = 1)]
         team_size: usize,
         /// Stadium preset (`classic` or `big`).
@@ -440,13 +440,13 @@ mod tests {
         tampered.metadata.final_state_hash = "0000000000000000".to_string();
         assert!(verify_replay(&tampered).is_err());
 
-        // Invalid team_size (0 and 3) rejected without panicking
+        // Invalid team_size (0 and 4) rejected without panicking
         let mut zero_team = parsed.clone();
         zero_team.metadata.team_size = 0;
         assert!(verify_replay(&zero_team).is_err());
 
         let mut oversized_team = parsed.clone();
-        oversized_team.metadata.team_size = 3;
+        oversized_team.metadata.team_size = 4;
         assert!(verify_replay(&oversized_team).is_err());
 
         // Unsupported version rejected

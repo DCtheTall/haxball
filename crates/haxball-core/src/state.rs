@@ -10,6 +10,9 @@ use crate::types::{
 
 const KICK_FLASH_TICKS: u8 = 8;
 const SNAPSHOT_MAGIC: [u8; 4] = *b"HXB1";
+const SNAPSHOT_HEADER_BYTES: usize = 40;
+const SNAPSHOT_PLAYER_BYTES: usize = 21;
+const LEGACY_SNAPSHOT_SLOTS: usize = 4;
 
 /// Complete deterministic match state.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,7 +39,7 @@ pub struct GameState {
 
 impl GameState {
     /// Creates a new match using the classic stadium preset.
-    /// `team_size` is clamped to `1..=2` (1v1 or 2v2).
+    /// `team_size` is clamped to `1..=3` (1v1, 2v2, or 3v3).
     pub fn new(seed: u64, team_size: usize) -> Self {
         Self::with_config(seed, team_size, StadiumConfig::classic())
     }
@@ -141,8 +144,11 @@ impl GameState {
 
         let spawn_x = (self.config.pitch_half_width * 0.45)
             .max(self.config.kickoff_radius + self.config.player_radius + 20.0);
-        let spread_y = if self.team_size == 2 {
-            self.config.pitch_half_height * 0.35
+        let keeper_x = (self.config.pitch_half_width * 0.68)
+            .max(spawn_x + 30.0)
+            .min(self.config.pitch_half_width - self.config.player_radius);
+        let spread_y = if self.team_size >= 2 {
+            self.config.pitch_half_height * 0.38
         } else {
             0.0
         };
@@ -156,13 +162,15 @@ impl GameState {
             } else {
                 i - self.team_size
             };
-            let x = if team == Team::Red { -spawn_x } else { spawn_x };
-            let y = if self.team_size == 1 {
-                0.0
-            } else if slot == 0 {
-                -spread_y
-            } else {
-                spread_y
+            let side = if team == Team::Red { -1.0_f32 } else { 1.0_f32 };
+            let (x, y) = match self.team_size {
+                1 => (side * spawn_x, 0.0),
+                2 => (side * spawn_x, if slot == 0 { -spread_y } else { spread_y }),
+                _ => match slot {
+                    0 => (side * keeper_x, 0.0),
+                    1 => (side * spawn_x, -spread_y),
+                    _ => (side * spawn_x, spread_y),
+                },
             };
 
             let c_group = if team == Team::Red {
@@ -503,7 +511,8 @@ impl GameState {
 
     /// Serializes dynamic match state to a compact little-endian byte buffer (for keyframes / rollback).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(160);
+        let mut buf =
+            Vec::with_capacity(SNAPSHOT_HEADER_BYTES + MAX_PLAYERS * SNAPSHOT_PLAYER_BYTES);
         buf.extend_from_slice(&SNAPSHOT_MAGIC);
         buf.extend_from_slice(&self.seed.to_le_bytes());
         buf.push(self.team_size as u8);
@@ -603,7 +612,18 @@ impl GameState {
         let mut is_kicking = [false; MAX_PLAYERS];
         let mut kick_flash = [0u8; MAX_PLAYERS];
 
-        for i in 0..MAX_PLAYERS {
+        let remaining = bytes.len().saturating_sub(offset);
+        let slots_in_snapshot = if remaining == MAX_PLAYERS * SNAPSHOT_PLAYER_BYTES {
+            MAX_PLAYERS
+        } else if remaining == LEGACY_SNAPSHOT_SLOTS * SNAPSHOT_PLAYER_BYTES
+            && team_size * 2 <= LEGACY_SNAPSHOT_SLOTS
+        {
+            LEGACY_SNAPSHOT_SLOTS
+        } else {
+            return Err("snapshot buffer length mismatch");
+        };
+
+        for i in 0..slots_in_snapshot {
             p_pos[i] = Vec2::new(read_f32(&mut offset)?, read_f32(&mut offset)?);
             p_vel[i] = Vec2::new(read_f32(&mut offset)?, read_f32(&mut offset)?);
             let flags = read_slice(&mut offset, 5)?;

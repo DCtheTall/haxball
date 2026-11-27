@@ -45,7 +45,7 @@ export class PlaygroundView {
   private accumulatorMs = 0;
 
   private preset: StadiumPreset = 'classic';
-  private teamSize: 1 | 2 = 1;
+  private teamSize: 1 | 2 | 3 = 1;
   private paused = false;
   private showDebug = false;
   private destroyed = false;
@@ -166,6 +166,7 @@ export class PlaygroundView {
             <select id="select-mode">
               <option value="1">1v1 (2 players)</option>
               <option value="2">2v2 (4 players)</option>
+              <option value="3">3v3 (6 players)</option>
             </select>
           </div>
 
@@ -247,7 +248,7 @@ export class PlaygroundView {
 
     const modeSelect = this.root.querySelector<HTMLSelectElement>('#select-mode')!;
     modeSelect.addEventListener('change', () => {
-      this.teamSize = modeSelect.value === '2' ? 2 : 1;
+      this.teamSize = modeSelect.value === '3' ? 3 : modeSelect.value === '2' ? 2 : 1;
       modeSelect.blur();
       this.resetMatch(false);
     });

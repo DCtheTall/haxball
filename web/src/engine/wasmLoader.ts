@@ -22,7 +22,7 @@ export class HaxBallEngine {
 
   static async create(
     seed: number | bigint,
-    teamSize: 1 | 2,
+    teamSize: 1 | 2 | 3,
     preset: StadiumPreset,
   ): Promise<HaxBallEngine> {
     await ensureWasmReady();
@@ -30,7 +30,7 @@ export class HaxBallEngine {
     return new HaxBallEngine(inner);
   }
 
-  reset(seed: number | bigint, teamSize: 1 | 2, preset: StadiumPreset): void {
+  reset(seed: number | bigint, teamSize: 1 | 2 | 3, preset: StadiumPreset): void {
     this.inner.reset(BigInt(seed), teamSize, preset);
   }
 
