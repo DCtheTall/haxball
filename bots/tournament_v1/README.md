@@ -34,24 +34,24 @@ Unlike `tournament_v0` (which compared RL policies against hand-crafted heuristi
 
 ## The 16 Competing Teams
 
-| Seed / ID | Team Name | Tactical Philosophy & Research Inspiration | Best Finish |
-| :--- | :--- | :--- | :--- |
-| `team_01` | **AtleticoTriangulo** | Futsal 3-1 Pivot & *Juego de Posición* triangular passing networks | Round of 16 |
-| `team_02` | **SturmPress FC** | Jürgen Klopp *Gegenpressing* & 1-2-1 diamond counter-pressing | Round of 16 |
-| `team_03` | **GrandeCatenaccio** | Classic Italian *Catenaccio*, sweeper cover & direct vertical counters | Round of 16 |
-| `team_04` | **Dynamo Carom** | Futsal 4-0 fluid rotation & deliberate wall/corner carom passes | Round of 16 |
-| `team_05` | **OranjeTotaalFC** | Cruyffian Total Futsal 1-2-1 with positional interchanging | Quarterfinals |
-| `team_06` | **BavariaSweeperFC** | Guardiola / Manuel Neuer aggressive Sweeper-Keeper & high defensive line | **Runner-Up (Final)** |
-| `team_07` | **AtleticoLoco** | Marcelo Bielsa man-oriented pressing & wing-play overloads | Round of 16 |
-| `team_08` | **AtleticoCholismo** | Diego Simeone compact low/mid-block, touchline traps & vertical counters | **Champion** |
-| `team_09` | **Albion Bait FC** | Roberto De Zerbi bait-the-press buildup & third-man wall-pass transitions | Round of 16 |
-| `team_10` | **InterVelascoFS** | Jesús Velasco Spanish Futsal 2-2 Box & *segundo palo* (far-post) tap-ins | **Semifinals** |
-| `team_11` | **GingaFutsal** | Brazilian *Joga Bonito*, short *tabelinha* (give-and-go) combinations | Round of 16 |
-| `team_12` | **SpecialOneFC** | José Mourinho pragmatic mid-block & scoreline-adaptive game management | Round of 16 |
-| `team_13` | **BayerWerkself13** | Xabi Alonso 3-2-5 half-space overloads & *Restverteidigung* (rest defense) | **Semifinals** |
-| `team_14` | **DeaBergamoFC** | Gian Piero Gasperini Atalanta man-marking press & wingback surges | Quarterfinals |
-| `team_15` | **LisboaCincoFC** | Jorge Braz Portuguese Futsal 4-0 / 1-2-1 hybrid rotations | Quarterfinals |
-| `team_16` | **DasherboardDynamo** | MASL indoor arena dasherboard bank-passes & wall rebounds | Quarterfinals |
+| Seed / ID | Team Name | Tactical Philosophy & Research Inspiration | Best Finish | Postmortem |
+| :--- | :--- | :--- | :--- | :--- |
+| `team_01` | **AtleticoTriangulo** | Futsal 3-1 Pivot & *Juego de Posición* triangular passing networks | Round of 16 | [POSTMORTEM.md](team_01/POSTMORTEM.md) |
+| `team_02` | **SturmPress FC** | Jürgen Klopp *Gegenpressing* & 1-2-1 diamond counter-pressing | Round of 16 | [POSTMORTEM.md](team_02/POSTMORTEM.md) |
+| `team_03` | **GrandeCatenaccio** | Classic Italian *Catenaccio*, sweeper cover & direct vertical counters | Round of 16 | [POSTMORTEM.md](team_03/POSTMORTEM.md) |
+| `team_04` | **Dynamo Carom** | Futsal 4-0 fluid rotation & deliberate wall/corner carom passes | Round of 16 | [POSTMORTEM.md](team_04/POSTMORTEM.md) |
+| `team_05` | **OranjeTotaalFC** | Cruyffian Total Futsal 1-2-1 with positional interchanging | Quarterfinals | [POSTMORTEM.md](team_05/POSTMORTEM.md) |
+| `team_06` | **BavariaSweeperFC** | Guardiola / Manuel Neuer aggressive Sweeper-Keeper & high defensive line | **Runner-Up (Final)** | [POSTMORTEM.md](team_06/POSTMORTEM.md) |
+| `team_07` | **AtleticoLoco** | Marcelo Bielsa man-oriented pressing & wing-play overloads | Round of 16 | [POSTMORTEM.md](team_07/POSTMORTEM.md) |
+| `team_08` | **AtleticoCholismo** | Diego Simeone compact low/mid-block, touchline traps & vertical counters | **Champion** | [POSTMORTEM.md](team_08/POSTMORTEM.md) |
+| `team_09` | **Albion Bait FC** | Roberto De Zerbi bait-the-press buildup & third-man wall-pass transitions | Round of 16 | [POSTMORTEM.md](team_09/POSTMORTEM.md) |
+| `team_10` | **InterVelascoFS** | Jesús Velasco Spanish Futsal 2-2 Box & *segundo palo* (far-post) tap-ins | **Semifinals** | [POSTMORTEM.md](team_10/POSTMORTEM.md) |
+| `team_11` | **GingaFutsal** | Brazilian *Joga Bonito*, short *tabelinha* (give-and-go) combinations | Round of 16 | [POSTMORTEM.md](team_11/POSTMORTEM.md) |
+| `team_12` | **SpecialOneFC** | José Mourinho pragmatic mid-block & scoreline-adaptive game management | Round of 16 | [POSTMORTEM.md](team_12/POSTMORTEM.md) |
+| `team_13` | **BayerWerkself13** | Xabi Alonso 3-2-5 half-space overloads & *Restverteidigung* (rest defense) | **Semifinals** | [POSTMORTEM.md](team_13/POSTMORTEM.md) |
+| `team_14` | **DeaBergamoFC** | Gian Piero Gasperini Atalanta man-marking press & wingback surges | Quarterfinals | [POSTMORTEM.md](team_14/POSTMORTEM.md) |
+| `team_15` | **LisboaCincoFC** | Jorge Braz Portuguese Futsal 4-0 / 1-2-1 hybrid rotations | Quarterfinals | [POSTMORTEM.md](team_15/POSTMORTEM.md) |
+| `team_16` | **DasherboardDynamo** | MASL indoor arena dasherboard bank-passes & wall rebounds | Quarterfinals | [POSTMORTEM.md](team_16/POSTMORTEM.md) |
 
 ---
 
@@ -123,3 +123,22 @@ All round highlights are copied into `web/public/replays/` and registered in `we
 | **Round 4 (Final Leg 2)** | `BavariaSweeperFC 0–1 AtleticoCholismo` | `web/public/replays/t1_r4_final_bavaria_0_1_cholismo.replay.json` |
 
 An exported 60fps MP4 of the Championship Final Leg 1 highlight is also available at `replays/tournament_v1/round_4/final_highlight.mp4` (generated via `haxball-cli export-video`).
+
+---
+
+## Cross-Tournament Postmortem Takeaways (For Future Tournaments)
+
+Every coach has published a detailed postmortem in `bots/tournament_v1/team_XX/POSTMORTEM.md` (with all 8 Round 2+ coaches also logging their exact between-round scouting adjustments and measured impact). Five recurring lessons stood out across the entire 16-team field:
+
+1. **Rest-Defense & Goal-Line Discipline Dominated the 5v5 `huge` Meta**:
+   - The top 3 finishers (`AtleticoCholismo`, `BavariaSweeperFC`, `BayerWerkself13`) all paired a hard-capped *Fixo* / *Restverteidigung* anchor with an angle-bisector goalkeeper. Conversely, aggressive high-pressing or man-marking teams (`SturmPress FC`, `AtleticoLoco`, `DeaBergamoFC`) were repeatedly punished in transition.
+2. **Sterile Possession & Over-Filtered Shooting Was the #1 Offensive Trap**:
+   - Multiple eliminated teams (`AtleticoTriangulo`, `SpecialOneFC`, `DasherboardDynamo`, `GrandeCatenaccio`, and `BavariaSweeperFC` in the Final) won possession or territory yet scored `0–2` goals because overly strict shot-alignment or `gk_easy_save` gates refused rebound-generating shots against compact low blocks.
+3. **Between-Round Adjustments Can Backfire Without Strict Gatekeeping**:
+   - Targeted, surgical scouting tweaks that preserved defensive structure worked brilliantly (`AtleticoCholismo`'s Pre-QF/Pre-SF/Pre-Final patches, `BayerWerkself13`'s Pre-QF `5–1`, and `BavariaSweeperFC`'s Pre-QF/Pre-SF patches).
+   - In contrast, un-gated or defensive-loosening mid-tournament patches directly caused four Quarterfinal/Semifinal/Final collapses (`OranjeTotaalFC`, `DeaBergamoFC`, `LisboaCincoFC`, `DasherboardDynamo`, and `BavariaSweeperFC`'s Pre-Final `shot_blk` reduction).
+4. **How to Crack an Elite Low Block (`0.054 GA/match`)**:
+   - Only two teams scored on `AtleticoCholismo` across 56 matches: `Albion Bait FC` (`2` goals via De Zerbi bait-and-release + wall-bank switches + one-touch far-post tap-ins) and `BayerWerkself13` (`1` goal via sustained deep pin-in, forcing `avgBallX <= -80`). Future contenders should combine lateral GK-displacement one-timers, intentional rebound-generating shots with 2 attackers in the box, and 1-bounce wall-carom geometry.
+5. **Missing Meta Layers for `tournament_v2`**:
+   - Almost no team implemented scoreline/clock-aware game management (protecting a `1–0` lead late vs. pushing a 5th attacker when trailing), dedicated kickoff set-pieces, or automated sparring against a synthetic ultra-compact low-block dummy.
+
