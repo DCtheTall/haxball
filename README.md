@@ -48,7 +48,8 @@ haxball/
 │   ├── tournament_v1/     # 16-team AI-coached heuristic bots, postmortems & README
 │   ├── tournament_v2/     # 8-team FIFA Group Stage + Knockout bots, postmortems & README
 │   ├── tournament_v3/     # 8-team Stamina & Variable Kick Power bots, postmortems & README
-│   └── tournament_v4/     # 8-team Zero-Sum Player Stats & 16ms 60 FPS bots, postmortems & README
+│   ├── tournament_v4/     # 8-team Zero-Sum Player Stats & 16ms 60 FPS bots, postmortems & README
+│   └── tournament_v5/     # 8-team Magnus Curve Shots, Finesse & 6-Stat 60 FPS bots, postmortems & README
 └── scripts/
     ├── run_bracket_round.py  # Reusable single-elimination bracket runner (paired legs + tiebreakers)
     └── run_v2_matchday.py    # FIFA Group Stage (2-half side-swapped matches) & Knockout runner
@@ -95,7 +96,7 @@ cargo test
 
 3. Open `http://127.0.0.1:5173/` in your browser:
    - **Playground tab**: Play locally (Red: `WASD` + `L-Shift` sprint + `Q`/`C`/`Space`/`E` kick tiers + `Z`/`R` curve; Blue: `Arrows` + `/` sprint + `[`/`;`/`Enter`/`]` kick tiers + `,`/`.` curve), switch stadium presets (`classic`, `big`, `huge`), toggle independent mechanics (`Stamina`, `Variable Kick`, `Curve Shots`, `Player Stat Customization`), or tweak live physics parameters.
-   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0`, `tournament_v1`, `tournament_v2`, `tournament_v3`, and `tournament_v4` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
+   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0` through `tournament_v5` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
 
 ---
 
@@ -266,3 +267,13 @@ Same **7-Matchday FIFA Group Stage + Top-4 Knockout** structure as `v2` and `v3`
 - **Semifinalists**: `ScattoSpeciale` (`team_02`, Seed #2, league-best `76 GF` powered by its Pre-MD6 Slot 2 *Scatto* upgrade) & `VoltScouter05` (`team_05`, Seed #4, live kinematic `fog_of_stats` scouter + `0.195` Reflex Wall GK).
 - **Notable Moment**: In Matchday 4, `PaloEspecialFS` (`team_04`) handed Seed #1 `LiberoCannonFC` its only Group Stage defeat (`13–8`, including a `3–0` Blue-side blitz).
 - Full 8-team roster, FIFA table, matchday results, all 8 coach postmortems, zero-sum stat & 60 FPS analysis, and 3x-speed highlight MP4s: [`bots/tournament_v4/README.md`](bots/tournament_v4/README.md)
+
+### Tournament v5 — 2D Magnus Curve Shots, Finesse & 6-Stat 60 FPS Championship (`bots/tournament_v5/`)
+
+Same **7-Matchday FIFA Group Stage + Top-4 Knockout** structure as `v2`–`v4`, played with **all decoupled mechanics enabled** (`--stamina --variable-kick --curve-shots --player-stats --timeout-ms 16`) — adding 2D Magnus lateral curve, wall-english bounces, `0.25×` spin carryover, and the 6th zero-sum stat (`finesse`, controlling both `max_spin_impulse` `0.35–1.00` and curve stamina cost `1.30×–0.70×`) with the same `<= 1` player roster-change rule per 10% between-round window. Across **620 official halves**, scoring hit an all-time record of **680 goals (`1.097 goals/half`, `+14.7%` over `v4`)** with **`0 / 60` Knockout faults** and a **Double-Upset Knockout**.
+
+- **Champion**: **`TrivelaScatto` (`team_02`, Seed #4)** — Cinderella Seed #4 champion (`0` roster changes all season, `0 / 180` official IPC faults, league-high `90 GF` in Group Stage)! Powered by a `4.550` outfield stamina tank and a `ballOmega`-reading `0.195/0.0085` GK, they upset Seed #1 `MagnusScouter05` (`13–10`) in SF 1 and defeated Seed #3 `EnglishBilliardsFC` **`5W–3D–2L` (`Agg 11–7`, `0/0` faults)** in the Final (`114–97`, `+17 GD` overall).
+- **Runner-Up**: **`EnglishBilliardsFC` (`team_07`, Seed #3)** — Twin `+0.50`-finesse English-Artillery bank-shot wingers (`0 / 180` official IPC faults); executed surgical 1-player pivots on Slot 0 GK (Pre-MD4) and Slot 2 `0.195` max-sprint Pivot (Pre-SF2) to dethrone back-to-back defending champion `ChronosMagnusFC` (`14–12`) in SF 2 before falling `7–11` in the Final.
+- **Semifinalists**: `MagnusScouter05` (`team_05`, Seed #1, `16 pts`, `+17 GD` after adopting the `0.195/7.20` Max-Cap Cannon GK before MD4) & `ChronosMagnusFC` (`team_08`, Seed #2, Triple-Max `0.195`-sprint / `7.20`-kick `R9` roster).
+- **Notable Moment**: Both lower seeds (`#4 TrivelaScatto` and `#3 EnglishBilliardsFC`) swept the Semifinals (`0 / 40` faults) to end `team_08`'s back-to-back dynasty and set up a Final between the only two 180-half `0`-fault Knockout squads.
+- Full 8-team roster, FIFA table, matchday results, all 8 coach postmortems, Magnus curve & 6-stat meta analysis, and 3x-speed highlight MP4s: [`bots/tournament_v5/README.md`](bots/tournament_v5/README.md)
