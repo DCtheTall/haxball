@@ -1,0 +1,62 @@
+[
+  {
+    "label": "🏆 v5 Final Clincher (M6H1): EnglishBilliardsFC 0-2 TrivelaScatto (11-7 Agg Champion!)",
+    "url": "replays/v5_final_m6h1_trivela_2-0_english.replay.json"
+  },
+  {
+    "label": "🔥 v5 Final Thriller (M4H1): EnglishBilliardsFC 2-1 TrivelaScatto",
+    "url": "replays/v5_final_m4h1_english_2-1_trivela.replay.json"
+  },
+  {
+    "label": "⚡ v5 SF1 Upset (M8H2): TrivelaScatto 2-0 MagnusScouter05 (#4 over #1, 13-10 Agg)",
+    "url": "replays/v5_sf1_m8h2_trivela_2-0_magnus.replay.json"
+  },
+  {
+    "label": "💥 v5 SF2 Dynasty-Ender (M9H1): ChronosMagnusFC 0-2 EnglishBilliardsFC (#3 over #2, 14-12 Agg)",
+    "url": "replays/v5_sf2_m9h1_english_2-0_chronos.replay.json"
+  },
+  {
+    "label": "🎯 v5 English-Artillery Clinic (MD5): EnglishBilliardsFC 3-1 ChronosMagnusFC",
+    "url": "replays/v5_md5_english_3-1_chronos.replay.json"
+  },
+  {
+    "label": "⚽ v5 Finalists' Preview (MD1): TrivelaScatto 2-2 EnglishBilliardsFC",
+    "url": "replays/v5_md1_trivela_2-2_english.replay.json"
+  },
+  {
+    "label": "🏆 v4 Final Walk-Off (M10H2): ChronosApexFC 1-0 LiberoCannonFC (10-9 Agg Champion!)",
+    "url": "replays/v4_final_m10_chronos_1-0_libero.replay.json"
+  },
+  {
+    "label": "🔥 v4 Final Comeback (M8H2): ChronosApexFC 0-2 LiberoCannonFC",
+    "url": "replays/v4_final_m8_chronos_0-2_libero.replay.json"
+  },
+  {
+    "label": "⚡ v4 SF2 Clash: ScattoSpeciale 1-2 ChronosApexFC (14-6 Agg)",
+    "url": "replays/v4_sf2_scatto_1-2_chronos.replay.json"
+  },
+  {
+    "label": "💥 v4 Upset of the Season (MD4): LiberoCannonFC 0-3 PaloEspecialFS (8-13 Upset!)",
+    "url": "replays/v4_md4_upset_libero_0-3_palo.replay.json"
+  },
+  {
+    "label": "🏆 v3 Final Thriller: RealChronosFC 1-1 SegundoPaloFS (5-2 Agg Champion!)",
+    "url": "replays/v3_06_FINAL_RealChronosFC_1-1_SegundoPaloFS.replay.json"
+  },
+  {
+    "label": "💥 v3 Decision Day Upset (MD7): CortoMuso Scatto 3-0 TikiTempoFC",
+    "url": "replays/v3_03_md7_UPSET_CortoMusoScatto_3-0_TikiTempoFC.replay.json"
+  },
+  {
+    "label": "🏆 v2 Final Winner: Atletico CortoMuso 0-1 HalfSpaceCityFC (1-0 Agg Champion!)",
+    "url": "replays/t2_final_halfspace_1_0_cortomuso.replay.json"
+  },
+  {
+    "label": "🏆 v1 Final: AtleticoCholismo 1-0 BavariaSweeperFC (2-0 Agg Champion!)",
+    "url": "replays/t1_r4_final_cholismo_1_0_bavaria.replay.json"
+  },
+  {
+    "label": "🏆 v0 Grand Final (RL vs. Heuristic): TeamAlphaRL 0-2 TeamBetaHeuristic",
+    "url": "replays/t0_gf_alphaRL_0_2_betaHeur.replay.json"
+  }
+]

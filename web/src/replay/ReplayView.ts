@@ -242,7 +242,7 @@ export class ReplayView {
       this.sampleSelectEl.blur();
       if (!url) return;
       try {
-        const resp = await fetch(url);
+        const resp = await fetch(this.resolvePublicUrl(url));
         if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${url}`);
         const text = await resp.text();
         await this.loadReplayJson(text);
@@ -343,9 +343,17 @@ export class ReplayView {
     });
   }
 
+  private resolvePublicUrl(path: string): string {
+    if (/^https?:\/\//i.test(path)) return path;
+    const base = import.meta.env.BASE_URL.endsWith('/')
+      ? import.meta.env.BASE_URL
+      : `${import.meta.env.BASE_URL}/`;
+    return `${base}${path.replace(/^\/+/, '')}`;
+  }
+
   private async loadSampleManifest(): Promise<void> {
     try {
-      const resp = await fetch('/replays/manifest.json');
+      const resp = await fetch(this.resolvePublicUrl('replays/manifest.json'));
       if (!resp.ok || this.destroyed) return;
       const entries = (await resp.json()) as SampleEntry[];
       if (this.destroyed) return;

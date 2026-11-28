@@ -2,6 +2,8 @@
 
 A deterministic 60 Hz 2D circle-physics **HaxBall** engine written in Rust, compiled to WebAssembly for an interactive browser Playground & Replay Theater, and packaged with a multi-threaded headless CLI, a language-agnostic batched stdio IPC runner, a PyO3 + Rayon vectorized Python RL environment, and a headless 60 FPS MP4 video exporter.
 
+**Live Browser Playground & Replay Theater:** https://dcthetall.github.io/haxball/
+
 ---
 
 ## Key Features
