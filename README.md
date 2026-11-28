@@ -42,7 +42,8 @@ haxball/
 │   ├── tournament_v0/     # 5v5 RL vs Heuristic bots & tournament_v0 README
 │   ├── tournament_v1/     # 16-team AI-coached heuristic bots, postmortems & README
 │   ├── tournament_v2/     # 8-team FIFA Group Stage + Knockout bots, postmortems & README
-│   └── tournament_v3/     # 8-team Stamina & Variable Kick Power bots, postmortems & README
+│   ├── tournament_v3/     # 8-team Stamina & Variable Kick Power bots, postmortems & README
+│   └── tournament_v4/     # 8-team Zero-Sum Player Stats & 16ms 60 FPS bots, postmortems & README
 └── scripts/
     ├── run_bracket_round.py  # Reusable single-elimination bracket runner (paired legs + tiebreakers)
     └── run_v2_matchday.py    # FIFA Group Stage (2-half side-swapped matches) & Knockout runner
@@ -89,7 +90,7 @@ cargo test
 
 3. Open `http://127.0.0.1:5173/` in your browser:
    - **Playground tab**: Play locally (Red: `WASD` + `Space`/`X`, Blue: `Arrows` + `Enter`/`R-Shift`), switch stadium presets (`classic`, `big`, `huge`), or tweak live physics parameters.
-   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0`, `tournament_v1`, `tournament_v2`, and `tournament_v3` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
+   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0`, `tournament_v1`, `tournament_v2`, `tournament_v3`, and `tournament_v4` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
 
 ---
 
@@ -250,3 +251,13 @@ Same **7-Matchday FIFA Group Stage + Top-4 Knockout** structure as `v2`, played 
 - **Semifinalists**: `TikiTempoFC` (`team_01`, Seed #2, league-best `27 GF`, pioneered the `5–7%` sprint meta) & `Gegenblitz 03` (`team_03`, Seed #4, `11` pts).
 - **Notable Moment**: On Decision Day (MD7), `CortoMuso Scatto` (`team_02`) upset unbeaten #1 `TikiTempoFC` `4–2` (including a `3–0` half!) to force a 3-way tie at `11` points.
 - Full 8-team roster, FIFA table, matchday results, all 8 coach postmortems, stamina meta analysis, and 2x-speed highlight MP4s: [`bots/tournament_v3/README.md`](bots/tournament_v3/README.md)
+
+### Tournament v4 — Zero-Sum Player Stat Customization & 16ms 60 FPS Championship (`bots/tournament_v4/`)
+
+Same **7-Matchday FIFA Group Stage + Top-4 Knockout** structure as `v2` and `v3`, played with **`--player-stats`** enabled (zero-sum per-player stat vectors in `[-1.0, +1.0]` across `cruise`, `sprint`, `kick`, `stamina`, `regen` with `fog_of_stats = true` blind opponent scouting, and a strict **at-most-1-player roster change** per between-round 10% window) and the official IPC timeout tightened to **`--timeout-ms 16`** (true 60 FPS real-time speed). Across **620 official halves**, scoring exploded **`4×`** to **593 goals (`0.956 goals/half`)** with **99.9997% fault-free ticks** (`0` faults across all 60 Knockout halves).
+
+- **Champion**: **`ChronosApexFC` (`team_08`, Seed #3)** — Back-to-back champion (`v3` → `v4`)! Stood pat on its Pre-Season balanced `0.175` GK + `1.00–1.10` stamina `7.20` cannon roster (`0` roster changes, `0 / 180` IPC faults), went **7 rounds unbeaten (`MD3–Final`)**, dismantled `#2 ScattoSpeciale` `14–6` in SF 2, and won the Championship Final **`10–9` on aggregate** via a Match 10 Half 2 **`1–0` walk-off**!
+- **Runner-Up**: **`LiberoCannonFC` (`team_06`, Seed #1)** — From `8th` place in `v3` to Seed #1 (`18` pts, `6W–0D–1L`, `74–53`, `+21 GD`, `0 / 180` faults) as the **only** team fielding a `+1.0 kick` (`7.20`) Libero Cannon GK; edged `#4 VoltScouter05` `8–7` in SF 1 and rallied from `0–4` down in the Final to tie `9–9` (`4W–3D–3L` matches) before falling by one aggregate goal.
+- **Semifinalists**: `ScattoSpeciale` (`team_02`, Seed #2, league-best `76 GF` powered by its Pre-MD6 Slot 2 *Scatto* upgrade) & `VoltScouter05` (`team_05`, Seed #4, live kinematic `fog_of_stats` scouter + `0.195` Reflex Wall GK).
+- **Notable Moment**: In Matchday 4, `PaloEspecialFS` (`team_04`) handed Seed #1 `LiberoCannonFC` its only Group Stage defeat (`13–8`, including a `3–0` Blue-side blitz).
+- Full 8-team roster, FIFA table, matchday results, all 8 coach postmortems, zero-sum stat & 60 FPS analysis, and 3x-speed highlight MP4s: [`bots/tournament_v4/README.md`](bots/tournament_v4/README.md)
