@@ -13,6 +13,7 @@ pub use math::Vec2;
 pub use stadium::{StadiumConfig, StadiumGeometry};
 pub use state::GameState;
 pub use types::{
-    collision_flags, ArcGeometry, Disk, EntityObservation, GamePhase, ObservationSnapshot, Plane,
-    PlayerAttributes, PlayerInput, PlayerObservation, Segment, StatWeights, Team, MAX_PLAYERS,
+    collision_flags, ActiveStatFeatures, ArcGeometry, Disk, EntityObservation, GamePhase,
+    ObservationSnapshot, Plane, PlayerAttributes, PlayerInput, PlayerObservation, Segment,
+    StatWeights, Team, MAX_PLAYERS,
 };

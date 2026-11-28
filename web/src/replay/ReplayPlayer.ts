@@ -37,9 +37,10 @@ export function findNearestKeyframeIndex(
   return best;
 }
 
-/** Validates a parsed `ReplayFile` and returns its decoded input byte buffer. */
+/** Validates a parsed `ReplayFile` and returns its decoded input (and optional signed curve) buffers. */
 export function validateAndDecodeReplay(replay: ReplayFile): {
   rawInputs: Uint8Array;
+  rawCurves: Int8Array | null;
   keyframes: DecodedKeyframe[];
   preset: StadiumPreset;
   teamSize: TeamSize;
@@ -68,6 +69,17 @@ export function validateAndDecodeReplay(replay: ReplayFile): {
     throw new Error(`Input buffer length mismatch: got ${rawInputs.length}, expected ${expectedLen}`);
   }
 
+  let rawCurves: Int8Array | null = null;
+  if (typeof replay.curvesB64 === 'string') {
+    const curveBytes = decodeBase64(replay.curvesB64);
+    if (curveBytes.length !== expectedLen) {
+      throw new Error(
+        `Curve buffer length mismatch: got ${curveBytes.length}, expected ${expectedLen}`,
+      );
+    }
+    rawCurves = new Int8Array(curveBytes.buffer, curveBytes.byteOffset, curveBytes.byteLength);
+  }
+
   const keyframes: DecodedKeyframe[] = (replay.keyframes ?? [])
     .map((kf) => {
       if (!Number.isInteger(kf.tick) || kf.tick < 0 || kf.tick > m.totalTicks) {
@@ -89,6 +101,7 @@ export function validateAndDecodeReplay(replay: ReplayFile): {
 
   return {
     rawInputs,
+    rawCurves,
     keyframes,
     preset,
     teamSize: m.teamSize as TeamSize,
@@ -100,6 +113,7 @@ export class ReplayPlayer {
   readonly replay: ReplayFile;
   private readonly engine: HaxBallEngine;
   private readonly rawInputs: Uint8Array;
+  private readonly rawCurves: Int8Array | null;
   private readonly keyframes: DecodedKeyframe[];
   private readonly stride: number;
   private readonly preset: StadiumPreset;
@@ -110,6 +124,7 @@ export class ReplayPlayer {
     replay: ReplayFile,
     engine: HaxBallEngine,
     rawInputs: Uint8Array,
+    rawCurves: Int8Array | null,
     keyframes: DecodedKeyframe[],
     preset: StadiumPreset,
     teamSize: TeamSize,
@@ -117,6 +132,7 @@ export class ReplayPlayer {
     this.replay = replay;
     this.engine = engine;
     this.rawInputs = rawInputs;
+    this.rawCurves = rawCurves;
     this.keyframes = keyframes;
     this.preset = preset;
     this.teamSize = teamSize;
@@ -128,9 +144,11 @@ export class ReplayPlayer {
     cfg.matchDurationTicks = replay.metadata.matchDurationTicks;
     cfg.scoreLimit = replay.metadata.scoreLimit;
     cfg.kickoffJitter = replay.metadata.kickoffJitter ?? 0;
+    cfg.staminaKickEnabled = replay.metadata.staminaKickEnabled ?? false;
+    cfg.staminaEnabled = replay.metadata.staminaEnabled ?? false;
+    cfg.variableKickEnabled = replay.metadata.variableKickEnabled ?? false;
+    cfg.curveShotsEnabled = replay.metadata.curveShotsEnabled ?? false;
     cfg.playerStatsEnabled = replay.metadata.playerStatsEnabled ?? false;
-    cfg.staminaKickEnabled =
-      Boolean(replay.metadata.staminaKickEnabled) || Boolean(replay.metadata.playerStatsEnabled);
     engine.updatePhysicsConfig(cfg);
     if (cfg.playerStatsEnabled && replay.metadata.playerStatWeights) {
       engine.setPlayerStatWeights(replay.metadata.playerStatWeights);
@@ -141,13 +159,13 @@ export class ReplayPlayer {
   }
 
   static async create(replay: ReplayFile): Promise<ReplayPlayer> {
-    const { rawInputs, keyframes, preset, teamSize } = validateAndDecodeReplay(replay);
+    const { rawInputs, rawCurves, keyframes, preset, teamSize } = validateAndDecodeReplay(replay);
     const engine = await HaxBallEngine.create(replay.metadata.seed, teamSize, preset);
 
-    // Sync match duration, score limit, kickoff jitter, stamina, and player stat weights so Wasm matches Rust CLI
+    // Sync match duration, score limit, kickoff jitter, feature flags, and player stat weights so Wasm matches Rust CLI
     ReplayPlayer.applyReplayMetadataToEngine(engine, replay);
 
-    return new ReplayPlayer(replay, engine, rawInputs, keyframes, preset, teamSize);
+    return new ReplayPlayer(replay, engine, rawInputs, rawCurves, keyframes, preset, teamSize);
   }
 
   get tick(): number {
@@ -174,7 +192,15 @@ export class ReplayPlayer {
 
     const startByte = this.currentTick * this.stride;
     const endByte = (this.currentTick + toStep) * this.stride;
-    this.engine.stepMany(this.rawInputs.subarray(startByte, endByte), toStep);
+    if (this.rawCurves) {
+      this.engine.stepManyWithCurves(
+        this.rawInputs.subarray(startByte, endByte),
+        this.rawCurves.subarray(startByte, endByte),
+        toStep,
+      );
+    } else {
+      this.engine.stepMany(this.rawInputs.subarray(startByte, endByte), toStep);
+    }
     this.currentTick += toStep;
     return true;
   }
@@ -216,7 +242,11 @@ export class ReplayPlayer {
     this.engine.reset(this.replay.metadata.seed, this.teamSize, this.preset);
     ReplayPlayer.applyReplayMetadataToEngine(this.engine, this.replay);
     if (this.totalTicks > 0) {
-      this.engine.stepMany(this.rawInputs, this.totalTicks);
+      if (this.rawCurves) {
+        this.engine.stepManyWithCurves(this.rawInputs, this.rawCurves, this.totalTicks);
+      } else {
+        this.engine.stepMany(this.rawInputs, this.totalTicks);
+      }
     }
     const actualHash = this.engine.stateHashHex();
     const expectedHash = this.replay.metadata.finalStateHash;

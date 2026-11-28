@@ -132,7 +132,9 @@ pub fn render_frame(
     obs: &ObservationSnapshot,
     goalpost_radius: f32,
     stamina_enabled: bool,
+    variable_kick_enabled: bool,
     trail: &VecDeque<(f32, f32)>,
+    seam_angle: f32,
 ) {
     let w = pixmap.width() as f32;
     let h = pixmap.height() as f32;
@@ -327,18 +329,45 @@ pub fn render_frame(
         stroke_circle(pixmap, px, py, goalpost_radius, 2.0, dark, xf);
     }
 
-    // Ball motion trail
+    // Ball motion trail (tinted cyan/magenta by ball angular velocity when spinning)
     let trail_len = trail.len();
     if trail_len >= 2 {
+        let omega = obs.ball.omega;
+        let spin_abs = omega.abs();
+        let (tr_r, tr_g, tr_b) = if spin_abs > 0.15 {
+            let blend = ((spin_abs - 0.15) / 0.85).clamp(0.0, 1.0);
+            if omega > 0.0 {
+                // Cyan tint for +omega
+                (
+                    (255.0 - 221.0 * blend) as u8,
+                    (255.0 - 44.0 * blend) as u8,
+                    (255.0 - 17.0 * blend) as u8,
+                )
+            } else {
+                // Magenta/orange tint for -omega
+                (
+                    255u8,
+                    (255.0 - 155.0 * blend) as u8,
+                    (255.0 - 75.0 * blend) as u8,
+                )
+            }
+        } else {
+            (255u8, 255u8, 255u8)
+        };
+        let alpha_boost = if spin_abs > 0.15 {
+            56.0 + 70.0 * spin_abs.clamp(0.0, 1.0)
+        } else {
+            56.0
+        };
         for (i, &(tx, ty)) in trail.iter().enumerate() {
             let frac = (i + 1) as f32 / trail_len as f32;
-            let alpha = (frac * 56.0) as u8;
+            let alpha = (frac * alpha_boost).clamp(0.0, 255.0) as u8;
             fill_circle(
                 pixmap,
                 tx,
                 ty,
                 obs.ball.radius * (0.35 + 0.55 * frac),
-                Color::from_rgba8(255, 255, 255, alpha),
+                Color::from_rgba8(tr_r, tr_g, tr_b, alpha),
                 xf,
             );
         }
@@ -349,7 +378,7 @@ pub fn render_frame(
         if p.kick_flash > 0 {
             let prog = 1.0 - (p.kick_flash as f32 / 8.0);
             let fade = 1.0 - prog;
-            if stamina_enabled {
+            if variable_kick_enabled {
                 let (lum, flash_w, base_r, expand, rgb) = match p.last_kick_power {
                     1 => (0.40_f32, 1.6_f32, 3.0_f32, 6.0_f32, (203u8, 213u8, 225u8)), // Soft (dim)
                     2 => (0.68_f32, 2.2_f32, 3.5_f32, 8.5_f32, (226u8, 232u8, 240u8)), // Medium
@@ -474,6 +503,29 @@ pub fn render_frame(
         Color::from_rgba8(248, 250, 252, 255),
         xf,
     );
+    // Spinning seam indicator when ball angular velocity is active
+    if obs.ball.omega.abs() > 0.15 {
+        let r = obs.ball.radius * 0.85;
+        let dx = seam_angle.cos() * r;
+        let dy = seam_angle.sin() * r;
+        let seam_col = if obs.ball.omega > 0.0 {
+            Color::from_rgba8(6, 182, 212, 230)
+        } else {
+            Color::from_rgba8(236, 72, 153, 230)
+        };
+        let seam_stroke = Stroke {
+            width: 2.2,
+            ..Stroke::default()
+        };
+        stroke_line(
+            pixmap,
+            (obs.ball.x - dx, obs.ball.y - dy),
+            (obs.ball.x + dx, obs.ball.y + dy),
+            &seam_stroke,
+            seam_col,
+            xf,
+        );
+    }
     stroke_circle(
         pixmap,
         obs.ball.x,
@@ -520,6 +572,22 @@ pub fn export_replay_to_mp4(
         ));
     }
 
+    let raw_curves = if let Some(ref b64) = replay.curves_b64 {
+        let decoded = BASE64
+            .decode(b64)
+            .map_err(|e| format!("failed to decode curves_b64: {e}"))?;
+        if decoded.len() != expected_len {
+            return Err(format!(
+                "curves length mismatch: got {}, expected {}",
+                decoded.len(),
+                expected_len
+            ));
+        }
+        Some(decoded)
+    } else {
+        None
+    };
+
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -531,9 +599,7 @@ pub fn export_replay_to_mp4(
     cfg.match_duration_ticks = replay.metadata.match_duration_ticks;
     cfg.score_limit = replay.metadata.score_limit;
     cfg.kickoff_jitter = sanitize_jitter(replay.metadata.kickoff_jitter);
-    cfg.player_stats_enabled = replay.metadata.player_stats_enabled;
-    cfg.stamina_kick_enabled =
-        replay.metadata.stamina_kick_enabled || replay.metadata.player_stats_enabled;
+    replay.metadata.apply_feature_flags(&mut cfg);
 
     let mut state = GameState::with_config(replay.metadata.seed, replay.metadata.team_size, cfg);
     if cfg.player_stats_enabled {
@@ -546,6 +612,7 @@ pub fn export_replay_to_mp4(
         Pixmap::new(width, height).ok_or_else(|| "failed to allocate render pixmap".to_string())?;
     let mut trail: VecDeque<(f32, f32)> = VecDeque::with_capacity(MAX_TRAIL_POINTS + 1);
     let mut last_phase = state.phase;
+    let mut seam_angle: f32 = 0.0;
 
     let size_arg = format!("{width}x{height}");
     let mut child = Command::new("ffmpeg")
@@ -585,15 +652,18 @@ pub fn export_replay_to_mp4(
         let mut write_frame = |st: &GameState,
                                pm: &mut Pixmap,
                                tr: &mut VecDeque<(f32, f32)>,
-                               prev_phase: &mut GamePhase|
+                               prev_phase: &mut GamePhase,
+                               seam: &mut f32|
          -> Result<(), String> {
             let obs = st.observe();
             let entered_ko = matches!(obs.phase, GamePhase::KickoffRed | GamePhase::KickoffBlue)
                 && *prev_phase != obs.phase;
             if entered_ko {
                 tr.clear();
+                *seam = 0.0;
             }
             *prev_phase = obs.phase;
+            *seam += obs.ball.omega * 0.45;
 
             let speed_sq = obs.ball.vx * obs.ball.vx + obs.ball.vy * obs.ball.vy;
             if speed_sq > 0.25 {
@@ -609,8 +679,10 @@ pub fn export_replay_to_mp4(
                 pm,
                 &obs,
                 st.config.goalpost_radius,
-                st.config.stamina_kick_enabled,
+                st.config.stamina_enabled,
+                st.config.variable_kick_enabled,
                 tr,
+                *seam,
             );
             stdin
                 .write_all(pm.data())
@@ -618,16 +690,32 @@ pub fn export_replay_to_mp4(
         };
 
         // Frame 0 (initial kickoff state)
-        write_frame(&state, &mut pixmap, &mut trail, &mut last_phase)?;
+        write_frame(
+            &state,
+            &mut pixmap,
+            &mut trail,
+            &mut last_phase,
+            &mut seam_angle,
+        )?;
 
         let mut tick_inputs = [PlayerInput::default(); MAX_PLAYERS];
         for t in 0..(replay.metadata.total_ticks as usize) {
             let base = t * stride;
             for i in 0..stride {
-                tick_inputs[i] = PlayerInput::new(raw_inputs[base + i]);
+                let curve = raw_curves
+                    .as_ref()
+                    .map(|c| c[base + i] as i8)
+                    .unwrap_or(0);
+                tick_inputs[i] = PlayerInput::with_curve(raw_inputs[base + i], curve);
             }
             state.step(&tick_inputs[..stride]);
-            write_frame(&state, &mut pixmap, &mut trail, &mut last_phase)?;
+            write_frame(
+                &state,
+                &mut pixmap,
+                &mut trail,
+                &mut last_phase,
+                &mut seam_angle,
+            )?;
         }
         Ok(())
     })();

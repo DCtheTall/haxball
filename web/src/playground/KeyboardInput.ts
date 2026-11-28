@@ -106,12 +106,39 @@ export class KeyboardInput {
     return mask;
   }
 
+  /** Computes signed curve request (-100..=100) for Red P1 (`KeyZ` = -100, `KeyR` = +100). */
+  getRedCurve(): number {
+    const neg = this.pressed.has('KeyZ');
+    const pos = this.pressed.has('KeyR');
+    if (pos && !neg) return 100;
+    if (neg && !pos) return -100;
+    return 0;
+  }
+
+  /** Computes signed curve request (-100..=100) for Blue P2 (`Comma` = -100, `Period` = +100). */
+  getBlueCurve(): number {
+    const neg = this.pressed.has('Comma');
+    const pos = this.pressed.has('Period');
+    if (pos && !neg) return 100;
+    if (neg && !pos) return -100;
+    return 0;
+  }
+
   /** Builds the full `Uint8Array` input buffer for `activePlayers` (2 for 1v1, 4 for 2v2). */
   buildInputBuffer(activePlayers: number): Uint8Array {
     const buf = new Uint8Array(activePlayers);
     const teamSize = activePlayers / 2;
     buf[0] = this.getRedInput();
     buf[teamSize] = this.getBlueInput();
+    return buf;
+  }
+
+  /** Builds the parallel `Int8Array` signed curve buffer for `activePlayers`. */
+  buildCurveBuffer(activePlayers: number): Int8Array {
+    const buf = new Int8Array(activePlayers);
+    const teamSize = activePlayers / 2;
+    buf[0] = this.getRedCurve();
+    buf[teamSize] = this.getBlueCurve();
     return buf;
   }
 }

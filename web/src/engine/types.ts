@@ -28,6 +28,8 @@ export interface EntityObservation {
   vx: number;
   vy: number;
   radius: number;
+  /** Angular velocity in [-1.0, 1.0]; non-zero on ball when curve shots are enabled */
+  omega?: number;
 }
 
 export interface StatWeights {
@@ -36,7 +38,8 @@ export interface StatWeights {
   kick: number; // [-1.0, 1.0]
   stamina: number; // [-1.0, 1.0]
   regen: number; // [-1.0, 1.0]
-  // Constraint: cruise + sprint + kick + stamina + regen === 0.0
+  finesse?: number; // [-1.0, 1.0] (active when curveShotsEnabled is true)
+  // Constraint: sum of active weights === 0.0
 }
 
 export interface PlayerAttributes {
@@ -45,6 +48,8 @@ export interface PlayerAttributes {
   maxKickStrength: number;
   maxStamina: number;
   staminaRegenMax: number;
+  maxSpinImpulse?: number;
+  curveStaminaCostMult?: number;
 }
 
 export interface PlayerObservation extends EntityObservation {
@@ -77,6 +82,9 @@ export interface GameStateSnapshot {
   phase: GamePhase;
   scores: [number, number];
   staminaKickEnabled: boolean;
+  staminaEnabled?: boolean;
+  variableKickEnabled?: boolean;
+  curveShotsEnabled?: boolean;
   playerStatsEnabled?: boolean;
   pitch: PitchInfo;
   ball: EntityObservation;
@@ -112,6 +120,8 @@ export interface PhysicsConfig {
   scoreLimit: number;
   kickoffJitter?: number;
   staminaKickEnabled?: boolean;
+  staminaEnabled?: boolean;
+  variableKickEnabled?: boolean;
   sprintAccelMult?: number;
   sprintDrainPerTick?: number;
   moveStaminaDeltaPerTick?: number;
@@ -122,6 +132,14 @@ export interface PhysicsConfig {
   goalStaminaRecovery?: number;
   kickPowerMults?: [number, number, number, number];
   kickStaminaCosts?: [number, number, number, number];
+  curveShotsEnabled?: boolean;
+  magnusCoef?: number;
+  spinDamping?: number;
+  kickSpinCarryover?: number;
+  wallSpinRetention?: number;
+  wallEnglishCoef?: number;
+  maxCurveStaminaCost?: number;
+  baseMaxSpinImpulse?: number;
   playerStatsEnabled?: boolean;
   fogOfStats?: boolean;
 }

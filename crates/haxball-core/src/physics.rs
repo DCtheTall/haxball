@@ -5,10 +5,22 @@
 use crate::math::Vec2;
 use crate::types::{collision_flags, Disk, Plane, Segment};
 
+/// Optional surface-spin bounce parameters `(wall_spin_retention, wall_english_coef)`.
+pub type WallSpinParams = Option<(f32, f32)>;
+
 /// Resolves collision between two discs (dynamic-dynamic or dynamic-static).
 /// Performs positional penetration separation proportional to `inv_mass` before elastic impulse.
 /// Returns `true` if a collision occurred.
 pub fn resolve_disc_disc(a: &mut Disk, b: &mut Disk) -> bool {
+    resolve_disc_disc_with_spin(a, b, None)
+}
+
+/// Resolves collision between two discs with optional static-obstacle spin bounce (`a` dynamic, `b` static).
+pub fn resolve_disc_disc_with_spin(
+    a: &mut Disk,
+    b: &mut Disk,
+    static_spin_params: WallSpinParams,
+) -> bool {
     if !collision_flags::masks_collide(a.c_group, a.c_mask, b.c_group, b.c_mask) {
         return false;
     }
@@ -42,10 +54,22 @@ pub fn resolve_disc_disc(a: &mut Disk, b: &mut Disk) -> bool {
     // 2. Elastic impulse restitution along collision normal
     let rel_vel = (b.vel - a.vel).dot(normal);
     if rel_vel < 0.0 {
+        let pre_speed_a = a.vel.length();
         let restitution = a.b_coef * b.b_coef;
         let impulse = -(1.0 + restitution) * rel_vel / inv_mass_sum;
         a.vel = a.vel - normal.scale(impulse * a.inv_mass);
         b.vel = b.vel + normal.scale(impulse * b.inv_mass);
+
+        // Apply wall/goalpost spin english once on inward impact (`rel_vel < 0`).
+        if let Some((retention, english_coef)) = static_spin_params {
+            if b.inv_mass == 0.0 && a.omega != 0.0 {
+                // Outward normal from static post `b` toward dynamic disc `a` is `-normal`.
+                let out_n = normal.scale(-1.0);
+                let tangent = Vec2::new(-out_n.y, out_n.x);
+                a.vel = a.vel + tangent.scale(english_coef * a.omega * pre_speed_a);
+                a.omega *= retention;
+            }
+        }
     }
 
     true
@@ -54,6 +78,15 @@ pub fn resolve_disc_disc(a: &mut Disk, b: &mut Disk) -> bool {
 /// Resolves collision between a dynamic disc and a static segment (straight or circular arc).
 /// Returns `true` if a collision occurred.
 pub fn resolve_disc_segment(disc: &mut Disk, seg: &Segment) -> bool {
+    resolve_disc_segment_with_spin(disc, seg, None)
+}
+
+/// Resolves collision between a dynamic disc and a static segment with optional spin bounce english.
+pub fn resolve_disc_segment_with_spin(
+    disc: &mut Disk,
+    seg: &Segment,
+    spin_params: WallSpinParams,
+) -> bool {
     if disc.inv_mass <= 0.0 {
         return false;
     }
@@ -119,8 +152,16 @@ pub fn resolve_disc_segment(disc: &mut Disk, seg: &Segment) -> bool {
     // 2. Elastic impulse restitution
     let vn = disc.vel.dot(normal);
     if vn < 0.0 {
+        let pre_speed = disc.vel.length();
         let restitution = disc.b_coef * seg.b_coef;
         disc.vel = disc.vel - normal.scale((1.0 + restitution) * vn);
+        if let Some((retention, english_coef)) = spin_params {
+            if disc.omega != 0.0 {
+                let tangent = Vec2::new(-normal.y, normal.x);
+                disc.vel = disc.vel + tangent.scale(english_coef * disc.omega * pre_speed);
+                disc.omega *= retention;
+            }
+        }
     }
 
     true
@@ -130,6 +171,15 @@ pub fn resolve_disc_segment(disc: &mut Disk, seg: &Segment) -> bool {
 /// Valid half-space is `dot(pos, plane.normal) >= plane.dist + disc.radius`.
 /// Returns `true` if a collision occurred.
 pub fn resolve_disc_plane(disc: &mut Disk, plane: &Plane) -> bool {
+    resolve_disc_plane_with_spin(disc, plane, None)
+}
+
+/// Resolves collision between a dynamic disc and an infinite boundary plane with optional spin bounce english.
+pub fn resolve_disc_plane_with_spin(
+    disc: &mut Disk,
+    plane: &Plane,
+    spin_params: WallSpinParams,
+) -> bool {
     if disc.inv_mass <= 0.0 {
         return false;
     }
@@ -149,8 +199,16 @@ pub fn resolve_disc_plane(disc: &mut Disk, plane: &Plane) -> bool {
     // 2. Elastic impulse restitution
     let vn = disc.vel.dot(plane.normal);
     if vn < 0.0 {
+        let pre_speed = disc.vel.length();
         let restitution = disc.b_coef * plane.b_coef;
         disc.vel = disc.vel - plane.normal.scale((1.0 + restitution) * vn);
+        if let Some((retention, english_coef)) = spin_params {
+            if disc.omega != 0.0 {
+                let tangent = Vec2::new(-plane.normal.y, plane.normal.x);
+                disc.vel = disc.vel + tangent.scale(english_coef * disc.omega * pre_speed);
+                disc.omega *= retention;
+            }
+        }
     }
 
     true

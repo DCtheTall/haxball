@@ -1,7 +1,10 @@
 //! Deterministic 60Hz `GameState`, 6-stage `step()` pipeline, observations, and binary snapshots.
 
 use crate::math::{deterministic_signed_unit, Vec2};
-use crate::physics::{resolve_disc_disc, resolve_disc_plane, resolve_disc_segment};
+use crate::physics::{
+    resolve_disc_disc, resolve_disc_disc_with_spin, resolve_disc_plane,
+    resolve_disc_plane_with_spin, resolve_disc_segment, resolve_disc_segment_with_spin,
+};
 use crate::stadium::{StadiumConfig, StadiumGeometry};
 use crate::types::{
     collision_flags, Disk, EntityObservation, GamePhase, ObservationSnapshot, PlayerAttributes,
@@ -11,9 +14,12 @@ use crate::types::{
 const KICK_FLASH_TICKS: u8 = 8;
 const SNAPSHOT_MAGIC: [u8; 4] = *b"HXB1";
 const SNAPSHOT_MAGIC_V2: [u8; 4] = *b"HXB2";
+const SNAPSHOT_MAGIC_V3: [u8; 4] = *b"HXB3";
 const SNAPSHOT_HEADER_BYTES: usize = 40;
+const SNAPSHOT_V3_HEADER_BYTES: usize = 44;
 const SNAPSHOT_PLAYER_BYTES: usize = 21;
 const SNAPSHOT_V2_PLAYER_BYTES: usize = 27;
+const SNAPSHOT_V3_PLAYER_BYTES: usize = 28;
 const LEGACY_SNAPSHOT_SLOTS_4: usize = 4;
 const LEGACY_SNAPSHOT_SLOTS_6: usize = 6;
 
@@ -37,6 +43,7 @@ pub struct GameState {
     pub kick_flash: [u8; MAX_PLAYERS],
     pub stamina: [f32; MAX_PLAYERS],
     pub kick_power_armed: [u8; MAX_PLAYERS],
+    pub kick_curve_armed: [i8; MAX_PLAYERS],
     pub last_kick_power: [u8; MAX_PLAYERS],
     pub stamina_state: [u8; MAX_PLAYERS],
     pub player_stat_weights: [StatWeights; MAX_PLAYERS],
@@ -55,9 +62,7 @@ impl GameState {
 
     /// Creates a new match with an explicit `StadiumConfig`.
     pub fn with_config(seed: u64, team_size: usize, mut config: StadiumConfig) -> Self {
-        if config.player_stats_enabled {
-            config.stamina_kick_enabled = true;
-        }
+        config.sync_feature_flags();
         let clamped_team_size = team_size.clamp(1, MAX_PLAYERS / 2);
         let active_players = clamped_team_size * 2;
         let geometry = StadiumGeometry::from_config(&config);
@@ -80,6 +85,7 @@ impl GameState {
             kick_flash: [0; MAX_PLAYERS],
             stamina: [1.0; MAX_PLAYERS],
             kick_power_armed: [0; MAX_PLAYERS],
+            kick_curve_armed: [0; MAX_PLAYERS],
             last_kick_power: [0; MAX_PLAYERS],
             stamina_state: [0; MAX_PLAYERS],
             player_stat_weights: [StatWeights::default(); MAX_PLAYERS],
@@ -96,9 +102,7 @@ impl GameState {
     /// Updates physics configuration live (e.g. from the Playground tuning UI),
     /// rebuilding static geometry and syncing active disc properties without resetting scores.
     pub fn apply_config(&mut self, mut config: StadiumConfig) {
-        if config.player_stats_enabled {
-            config.stamina_kick_enabled = true;
-        }
+        config.sync_feature_flags();
         self.config = config;
         self.geometry = StadiumGeometry::from_config(&config);
 
@@ -106,6 +110,10 @@ impl GameState {
         self.ball.inv_mass = config.ball_inv_mass;
         self.ball.damping = config.ball_damping;
         self.ball.b_coef = config.ball_b_coef;
+        if !config.curve_shots_enabled {
+            self.ball.omega = 0.0;
+            self.kick_curve_armed = [0; MAX_PLAYERS];
+        }
 
         for i in 0..self.active_players {
             self.players[i].radius = config.player_radius;
@@ -116,11 +124,20 @@ impl GameState {
         if !config.player_stats_enabled {
             self.player_stat_weights = [StatWeights::default(); MAX_PLAYERS];
             self.player_attributes = [PlayerAttributes::default(); MAX_PLAYERS];
+        } else {
+            let features = config.active_stat_features();
+            for i in 0..self.active_players {
+                let w = self.player_stat_weights[i].normalized_for_features(features);
+                self.player_stat_weights[i] = w;
+                self.player_attributes[i] = w.to_validated_attributes_for_features(features);
+            }
         }
-        if !config.stamina_kick_enabled {
-            self.stamina = [1.0; MAX_PLAYERS];
+        if !config.variable_kick_enabled {
             self.kick_power_armed = [0; MAX_PLAYERS];
             self.last_kick_power = [0; MAX_PLAYERS];
+        }
+        if !config.stamina_enabled {
+            self.stamina = [1.0; MAX_PLAYERS];
             self.stamina_state = [0; MAX_PLAYERS];
         } else {
             for i in 0..self.active_players {
@@ -140,15 +157,22 @@ impl GameState {
         if !self.config.player_stats_enabled {
             return;
         }
+        let features = self.config.active_stat_features();
         for i in 0..self.active_players {
-            let w = weights.get(i).copied().unwrap_or_default().normalized();
-            let attrs = w.to_validated_attributes();
+            let w = weights
+                .get(i)
+                .copied()
+                .unwrap_or_default()
+                .normalized_for_features(features);
+            let attrs = w.to_validated_attributes_for_features(features);
             self.player_stat_weights[i] = w;
             self.player_attributes[i] = attrs;
-            if self.tick == 0 {
-                self.stamina[i] = attrs.max_stamina;
-            } else {
-                self.stamina[i] = self.stamina[i].clamp(0.0, attrs.max_stamina);
+            if self.config.stamina_enabled {
+                if self.tick == 0 {
+                    self.stamina[i] = attrs.max_stamina;
+                } else {
+                    self.stamina[i] = self.stamina[i].clamp(0.0, attrs.max_stamina);
+                }
             }
         }
     }
@@ -159,17 +183,24 @@ impl GameState {
         if !self.config.player_stats_enabled {
             return;
         }
+        let features = self.config.active_stat_features();
         let start = if team == Team::Red { 0 } else { self.team_size };
         for slot in 0..self.team_size {
             let idx = start + slot;
-            let w = weights.get(slot).copied().unwrap_or_default().normalized();
-            let attrs = w.to_validated_attributes();
+            let w = weights
+                .get(slot)
+                .copied()
+                .unwrap_or_default()
+                .normalized_for_features(features);
+            let attrs = w.to_validated_attributes_for_features(features);
             self.player_stat_weights[idx] = w;
             self.player_attributes[idx] = attrs;
-            if self.tick == 0 {
-                self.stamina[idx] = attrs.max_stamina;
-            } else {
-                self.stamina[idx] = self.stamina[idx].clamp(0.0, attrs.max_stamina);
+            if self.config.stamina_enabled {
+                if self.tick == 0 {
+                    self.stamina[idx] = attrs.max_stamina;
+                } else {
+                    self.stamina[idx] = self.stamina[idx].clamp(0.0, attrs.max_stamina);
+                }
             }
         }
     }
@@ -194,6 +225,7 @@ impl GameState {
             b_coef: cfg.ball_b_coef,
             c_group: collision_flags::BALL,
             c_mask: collision_flags::ALL & !(collision_flags::RED_KO | collision_flags::BLUE_KO),
+            omega: 0.0,
         }
     }
 
@@ -333,20 +365,22 @@ impl GameState {
                 b_coef: self.config.player_b_coef,
                 c_group,
                 c_mask: mask,
+                omega: 0.0,
             };
             self.kick_cooldowns[i] = 0;
             self.kick_armed[i] = false;
             self.is_kicking[i] = false;
             self.kick_flash[i] = 0;
             self.kick_power_armed[i] = 0;
+            self.kick_curve_armed[i] = 0;
             self.last_kick_power[i] = 0;
             self.stamina_state[i] = 0;
-            let max_stam = if self.config.player_stats_enabled {
+            let max_stam = if self.config.player_stats_enabled && self.config.stamina_enabled {
                 self.player_attributes[i].max_stamina
             } else {
                 1.0
             };
-            if self.tick == 0 || !self.config.stamina_kick_enabled {
+            if self.tick == 0 || !self.config.stamina_enabled {
                 self.stamina[i] = max_stam;
             } else {
                 self.stamina[i] =
@@ -377,13 +411,21 @@ impl GameState {
             let kick_pressed = input.has(PlayerInput::KICK);
             if kick_pressed && !self.prev_kick_pressed[i] {
                 self.kick_armed[i] = true;
-                if self.config.stamina_kick_enabled {
+                if self.config.variable_kick_enabled {
                     self.kick_power_armed[i] = input.kick_power_tier();
+                }
+                if self.config.curve_shots_enabled {
+                    self.kick_curve_armed[i] = input.kick_curve.clamp(-100, 100);
                 }
             } else if !kick_pressed {
                 self.kick_armed[i] = false;
-            } else if self.config.stamina_kick_enabled && self.kick_armed[i] {
-                self.kick_power_armed[i] = input.kick_power_tier();
+            } else if self.kick_armed[i] {
+                if self.config.variable_kick_enabled {
+                    self.kick_power_armed[i] = input.kick_power_tier();
+                }
+                if self.config.curve_shots_enabled {
+                    self.kick_curve_armed[i] = input.kick_curve.clamp(-100, 100);
+                }
             }
             self.prev_kick_pressed[i] = kick_pressed;
 
@@ -408,7 +450,7 @@ impl GameState {
             } else {
                 self.config.player_accel
             };
-            let accel = if self.config.stamina_kick_enabled {
+            let accel = if self.config.stamina_enabled {
                 let max_stam = if custom_stats { attrs.max_stamina } else { 1.0 };
                 let idle_regen = if custom_stats {
                     attrs.stamina_regen_max
@@ -482,38 +524,97 @@ impl GameState {
                     } else {
                         Vec2::new(1.0, 0.0)
                     };
-                    let impulse_mag = if self.config.stamina_kick_enabled {
-                        let tier = (self.kick_power_armed[i] as usize).min(3);
-                        let custom_stats = self.config.player_stats_enabled;
-                        let max_stam = if custom_stats {
-                            self.player_attributes[i].max_stamina
+                    let custom_stats = self.config.player_stats_enabled;
+                    let stamina_on = self.config.stamina_enabled;
+                    let var_kick_on = self.config.variable_kick_enabled;
+                    let max_stam = if custom_stats && stamina_on {
+                        self.player_attributes[i].max_stamina
+                    } else {
+                        1.0
+                    };
+                    let tier = if var_kick_on {
+                        (self.kick_power_armed[i] as usize).min(3)
+                    } else {
+                        0
+                    };
+                    let base_kick = if custom_stats && var_kick_on {
+                        self.player_attributes[i].max_kick_strength
+                    } else {
+                        self.config.kick_strength
+                    };
+                    let impulse_mag = if stamina_on || var_kick_on {
+                        let tier_mult = if var_kick_on {
+                            self.config.kick_power_mults[tier]
                         } else {
                             1.0
                         };
-                        let base_kick = if custom_stats {
-                            self.player_attributes[i].max_kick_strength
+                        let kick_fatigue = if stamina_on {
+                            let stamina_ratio = if custom_stats {
+                                (self.stamina[i] / max_stam.max(1e-6)).clamp(0.0, 1.0)
+                            } else {
+                                self.stamina[i]
+                            };
+                            self.config.min_fatigue_kick_mult
+                                + (1.0 - self.config.min_fatigue_kick_mult) * stamina_ratio
                         } else {
-                            self.config.kick_strength
+                            1.0
                         };
-                        let stamina_ratio = if custom_stats {
-                            (self.stamina[i] / max_stam.max(1e-6)).clamp(0.0, 1.0)
-                        } else {
-                            self.stamina[i]
-                        };
-                        let kick_fatigue = self.config.min_fatigue_kick_mult
-                            + (1.0 - self.config.min_fatigue_kick_mult) * stamina_ratio;
-                        let mag = base_kick
-                            * self.config.kick_power_mults[tier]
-                            * kick_fatigue
-                            * self.ball.inv_mass;
-                        self.stamina[i] = (self.stamina[i] - self.config.kick_stamina_costs[tier])
-                            .clamp(0.0, max_stam);
-                        self.last_kick_power[i] = tier as u8;
+                        let mag = base_kick * tier_mult * kick_fatigue * self.ball.inv_mass;
+                        if stamina_on {
+                            self.stamina[i] = (self.stamina[i]
+                                - self.config.kick_stamina_costs[tier])
+                                .clamp(0.0, max_stam);
+                        }
+                        if var_kick_on {
+                            self.last_kick_power[i] = tier as u8;
+                        }
                         mag
                     } else {
                         self.config.kick_strength * self.ball.inv_mass
                     };
                     self.ball.vel = self.ball.vel + dir.scale(impulse_mag);
+
+                    // Curve spin resolution (priority second after linear kick stamina cost).
+                    if self.config.curve_shots_enabled {
+                        let c_req = (self.kick_curve_armed[i].clamp(-100, 100) as f32) / 100.0;
+                        let req_mag = c_req.abs();
+                        let max_spin = if custom_stats {
+                            self.player_attributes[i].max_spin_impulse
+                        } else {
+                            self.config.base_max_spin_impulse
+                        };
+                        let actual_mag = if stamina_on && req_mag > 0.0 {
+                            let cost_mult = if custom_stats {
+                                self.player_attributes[i].curve_stamina_cost_mult
+                            } else {
+                                1.0
+                            };
+                            let eff_cost =
+                                (self.config.max_curve_stamina_cost * cost_mult).max(0.0);
+                            if eff_cost > 1e-6 {
+                                let affordable = (self.stamina[i] / eff_cost).clamp(0.0, 1.0);
+                                let mag = req_mag.min(affordable);
+                                self.stamina[i] =
+                                    (self.stamina[i] - mag * eff_cost).clamp(0.0, max_stam);
+                                mag
+                            } else {
+                                req_mag
+                            }
+                        } else {
+                            req_mag
+                        };
+                        let delta_omega = if c_req > 0.0 {
+                            actual_mag * max_spin
+                        } else if c_req < 0.0 {
+                            -actual_mag * max_spin
+                        } else {
+                            0.0
+                        };
+                        self.ball.omega = (self.ball.omega * self.config.kick_spin_carryover
+                            + delta_omega)
+                            .clamp(-1.0, 1.0);
+                    }
+
                     self.kick_cooldowns[i] = self.config.kick_cooldown_ticks;
                     self.kick_flash[i] = KICK_FLASH_TICKS;
                     self.kick_armed[i] = false;
@@ -523,13 +624,26 @@ impl GameState {
             }
         }
 
-        // --- Stage 3: Position Integration ---
+        // --- Stage 3: Position Integration (with 2D Magnus lateral acceleration when enabled) ---
+        if self.config.curve_shots_enabled && self.ball.omega != 0.0 {
+            let v_perp = Vec2::new(-self.ball.vel.y, self.ball.vel.x);
+            self.ball.vel =
+                self.ball.vel + v_perp.scale(self.config.magnus_coef * self.ball.omega);
+        }
         self.ball.pos = self.ball.pos + self.ball.vel;
         for i in 0..self.active_players {
             self.players[i].pos = self.players[i].pos + self.players[i].vel;
         }
 
         // --- Stage 4: Iterative Collision Resolution ---
+        let wall_spin_params = if self.config.curve_shots_enabled {
+            Some((
+                self.config.wall_spin_retention,
+                self.config.wall_english_coef,
+            ))
+        } else {
+            None
+        };
         let iterations = self.config.collision_iterations.max(1);
         for _ in 0..iterations {
             // Player vs Player
@@ -550,7 +664,7 @@ impl GameState {
             // Discs vs Goalposts (static anchor discs)
             for post in &self.geometry.goalposts {
                 let mut static_post = *post;
-                resolve_disc_disc(&mut self.ball, &mut static_post);
+                resolve_disc_disc_with_spin(&mut self.ball, &mut static_post, wall_spin_params);
                 for i in 0..self.active_players {
                     let mut static_post = *post;
                     resolve_disc_disc(&mut self.players[i], &mut static_post);
@@ -559,7 +673,7 @@ impl GameState {
 
             // Discs vs Segments (walls, nets, kickoff barriers)
             for seg in &self.geometry.segments {
-                resolve_disc_segment(&mut self.ball, seg);
+                resolve_disc_segment_with_spin(&mut self.ball, seg, wall_spin_params);
                 for i in 0..self.active_players {
                     resolve_disc_segment(&mut self.players[i], seg);
                 }
@@ -567,15 +681,21 @@ impl GameState {
 
             // Discs vs Planes (outer arena boundaries)
             for plane in &self.geometry.planes {
-                resolve_disc_plane(&mut self.ball, plane);
+                resolve_disc_plane_with_spin(&mut self.ball, plane, wall_spin_params);
                 for i in 0..self.active_players {
                     resolve_disc_plane(&mut self.players[i], plane);
                 }
             }
         }
 
-        // --- Stage 5: Exponential Velocity Damping ---
+        // --- Stage 5: Exponential Velocity & Spin Damping ---
         self.ball.vel = self.ball.vel.scale(self.ball.damping);
+        if self.config.curve_shots_enabled && self.ball.omega != 0.0 {
+            self.ball.omega *= self.config.spin_damping;
+            if self.ball.omega.abs() < 1e-6 {
+                self.ball.omega = 0.0;
+            }
+        }
         for i in 0..self.active_players {
             let damp = if self.is_kicking[i] {
                 self.config.kicking_damping
@@ -720,6 +840,11 @@ impl GameState {
                 vx: self.ball.vel.x,
                 vy: self.ball.vel.y,
                 radius: self.ball.radius,
+                omega: if self.config.curve_shots_enabled {
+                    self.ball.omega
+                } else {
+                    0.0
+                },
             },
             active_players: self.active_players,
             players,
@@ -763,7 +888,11 @@ impl GameState {
         mix(&mut h, &canon_f32(self.ball.pos.y).to_le_bytes());
         mix(&mut h, &canon_f32(self.ball.vel.x).to_le_bytes());
         mix(&mut h, &canon_f32(self.ball.vel.y).to_le_bytes());
+        if self.config.curve_shots_enabled {
+            mix(&mut h, &canon_f32(self.ball.omega).to_le_bytes());
+        }
 
+        let hash_v2_fields = self.config.stamina_enabled || self.config.variable_kick_enabled;
         for i in 0..self.active_players {
             let p = &self.players[i];
             mix(&mut h, &canon_f32(p.pos.x).to_le_bytes());
@@ -780,9 +909,12 @@ impl GameState {
                     self.kick_flash[i],
                 ],
             );
-            if self.config.stamina_kick_enabled {
+            if hash_v2_fields {
                 mix(&mut h, &canon_f32(self.stamina[i]).to_le_bytes());
                 mix(&mut h, &[self.kick_power_armed[i], self.last_kick_power[i]]);
+            }
+            if self.config.curve_shots_enabled {
+                mix(&mut h, &[self.kick_curve_armed[i] as u8]);
             }
             if self.config.player_stats_enabled {
                 let a = &self.player_attributes[i];
@@ -791,6 +923,10 @@ impl GameState {
                 mix(&mut h, &canon_f32(a.max_kick_strength).to_le_bytes());
                 mix(&mut h, &canon_f32(a.max_stamina).to_le_bytes());
                 mix(&mut h, &canon_f32(a.stamina_regen_max).to_le_bytes());
+                if self.config.curve_shots_enabled {
+                    mix(&mut h, &canon_f32(a.max_spin_impulse).to_le_bytes());
+                    mix(&mut h, &canon_f32(a.curve_stamina_cost_mult).to_le_bytes());
+                }
             }
         }
 
@@ -799,14 +935,29 @@ impl GameState {
 
     /// Serializes dynamic match state to a compact little-endian byte buffer (for keyframes / rollback).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let v2 = self.config.stamina_kick_enabled;
-        let per_player = if v2 {
-            SNAPSHOT_V2_PLAYER_BYTES
+        let v3 = self.config.curve_shots_enabled;
+        let v2 = !v3 && (self.config.stamina_enabled || self.config.variable_kick_enabled);
+        let (header_bytes, per_player, magic) = if v3 {
+            (
+                SNAPSHOT_V3_HEADER_BYTES,
+                SNAPSHOT_V3_PLAYER_BYTES,
+                &SNAPSHOT_MAGIC_V3,
+            )
+        } else if v2 {
+            (
+                SNAPSHOT_HEADER_BYTES,
+                SNAPSHOT_V2_PLAYER_BYTES,
+                &SNAPSHOT_MAGIC_V2,
+            )
         } else {
-            SNAPSHOT_PLAYER_BYTES
+            (
+                SNAPSHOT_HEADER_BYTES,
+                SNAPSHOT_PLAYER_BYTES,
+                &SNAPSHOT_MAGIC,
+            )
         };
-        let mut buf = Vec::with_capacity(SNAPSHOT_HEADER_BYTES + MAX_PLAYERS * per_player);
-        buf.extend_from_slice(if v2 { &SNAPSHOT_MAGIC_V2 } else { &SNAPSHOT_MAGIC });
+        let mut buf = Vec::with_capacity(header_bytes + MAX_PLAYERS * per_player);
+        buf.extend_from_slice(magic);
         buf.extend_from_slice(&self.seed.to_le_bytes());
         buf.push(self.team_size as u8);
         buf.extend_from_slice(&self.tick.to_le_bytes());
@@ -828,6 +979,9 @@ impl GameState {
 
         write_vec(&mut buf, self.ball.pos);
         write_vec(&mut buf, self.ball.vel);
+        if v3 {
+            buf.extend_from_slice(&self.ball.omega.to_le_bytes());
+        }
 
         for i in 0..MAX_PLAYERS {
             write_vec(&mut buf, self.players[i].pos);
@@ -837,10 +991,13 @@ impl GameState {
             buf.push(self.kick_armed[i] as u8);
             buf.push(self.is_kicking[i] as u8);
             buf.push(self.kick_flash[i]);
-            if v2 {
+            if v2 || v3 {
                 buf.extend_from_slice(&self.stamina[i].to_le_bytes());
                 buf.push(self.kick_power_armed[i]);
                 buf.push(self.last_kick_power[i]);
+            }
+            if v3 {
+                buf.push(self.kick_curve_armed[i] as u8);
             }
         }
 
@@ -860,10 +1017,12 @@ impl GameState {
         };
 
         let magic = read_slice(&mut offset, 4)?;
-        let is_v2 = if magic == SNAPSHOT_MAGIC {
-            false
+        let (is_v2, is_v3) = if magic == SNAPSHOT_MAGIC {
+            (false, false)
         } else if magic == SNAPSHOT_MAGIC_V2 {
-            true
+            (true, false)
+        } else if magic == SNAPSHOT_MAGIC_V3 {
+            (true, true)
         } else {
             return Err("invalid snapshot magic");
         };
@@ -905,6 +1064,15 @@ impl GameState {
 
         let ball_pos = Vec2::new(read_f32(&mut offset)?, read_f32(&mut offset)?);
         let ball_vel = Vec2::new(read_f32(&mut offset)?, read_f32(&mut offset)?);
+        let ball_omega = if is_v3 {
+            let raw_omega = read_f32(&mut offset)?;
+            if !raw_omega.is_finite() {
+                return Err("snapshot contains non-finite ball omega");
+            }
+            raw_omega.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
 
         let mut p_pos = [Vec2::ZERO; MAX_PLAYERS];
         let mut p_vel = [Vec2::ZERO; MAX_PLAYERS];
@@ -915,10 +1083,13 @@ impl GameState {
         let mut kick_flash = [0u8; MAX_PLAYERS];
         let mut stamina = [1.0_f32; MAX_PLAYERS];
         let mut kick_power_armed = [0u8; MAX_PLAYERS];
+        let mut kick_curve_armed = [0i8; MAX_PLAYERS];
         let mut last_kick_power = [0u8; MAX_PLAYERS];
 
         let remaining = bytes.len().saturating_sub(offset);
-        let per_player = if is_v2 {
+        let per_player = if is_v3 {
+            SNAPSHOT_V3_PLAYER_BYTES
+        } else if is_v2 {
             SNAPSHOT_V2_PLAYER_BYTES
         } else {
             SNAPSHOT_PLAYER_BYTES
@@ -953,7 +1124,7 @@ impl GameState {
                 if !raw_st.is_finite() {
                     return Err("snapshot contains non-finite stamina");
                 }
-                let max_cap = if self.config.player_stats_enabled {
+                let max_cap = if self.config.player_stats_enabled && self.config.stamina_enabled {
                     self.player_attributes[i].max_stamina
                 } else {
                     1.0
@@ -962,6 +1133,10 @@ impl GameState {
                 let extra = read_slice(&mut offset, 2)?;
                 kick_power_armed[i] = extra[0] & 0b11;
                 last_kick_power[i] = extra[1] & 0b11;
+            }
+            if is_v3 {
+                let curve_byte = read_slice(&mut offset, 1)?[0] as i8;
+                kick_curve_armed[i] = curve_byte.clamp(-100, 100);
             }
         }
 
@@ -979,6 +1154,11 @@ impl GameState {
         self.ball = Self::make_ball(&self.config);
         self.ball.pos = ball_pos;
         self.ball.vel = ball_vel;
+        self.ball.omega = if self.config.curve_shots_enabled {
+            ball_omega
+        } else {
+            0.0
+        };
 
         let mask = Self::player_collision_mask(self.phase);
         for i in 0..MAX_PLAYERS {
@@ -998,6 +1178,7 @@ impl GameState {
                     b_coef: self.config.player_b_coef,
                     c_group,
                     c_mask: mask,
+                    omega: 0.0,
                 };
             } else {
                 self.players[i] = Disk::default();
@@ -1010,6 +1191,7 @@ impl GameState {
         self.kick_flash = kick_flash;
         self.stamina = stamina;
         self.kick_power_armed = kick_power_armed;
+        self.kick_curve_armed = kick_curve_armed;
         self.last_kick_power = last_kick_power;
         self.stamina_state = [0; MAX_PLAYERS];
 

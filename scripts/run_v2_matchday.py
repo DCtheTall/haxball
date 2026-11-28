@@ -35,6 +35,9 @@ def run_half_batch(
     jitter: float = 0.0,
     save_replays: str = "goals",
     stamina_kick: bool = False,
+    stamina: bool = False,
+    variable_kick: bool = False,
+    curve_shots: bool = False,
     player_stats: bool = False,
     open_stats: bool = False,
 ) -> dict:
@@ -60,8 +63,14 @@ def run_half_batch(
     ]
     if jitter > 0.0:
         cmd.extend(["--jitter", str(jitter)])
-    if stamina_kick or player_stats:
+    if stamina_kick:
         cmd.append("--stamina-kick")
+    if stamina:
+        cmd.append("--stamina")
+    if variable_kick:
+        cmd.append("--variable-kick")
+    if curve_shots:
+        cmd.append("--curve-shots")
     if player_stats:
         cmd.append("--player-stats")
     if open_stats:
@@ -143,12 +152,16 @@ def cmd_matchday(args) -> None:
             a_bot, b_bot, n_matches, seed_h1, args.max_ticks, args.timeout_ms,
             h1_dir, fix_dir / "half1_stats.json", jitter=args.jitter,
             save_replays="goals", stamina_kick=args.stamina_kick,
+            stamina=args.stamina, variable_kick=args.variable_kick,
+            curve_shots=args.curve_shots,
             player_stats=args.player_stats, open_stats=args.open_stats,
         )
         h2_stats = run_half_batch(
             b_bot, a_bot, n_matches, seed_h2, args.max_ticks, args.timeout_ms,
             h2_dir, fix_dir / "half2_stats.json", jitter=args.jitter,
             save_replays="goals", stamina_kick=args.stamina_kick,
+            stamina=args.stamina, variable_kick=args.variable_kick,
+            curve_shots=args.curve_shots,
             player_stats=args.player_stats, open_stats=args.open_stats,
         )
 
@@ -451,12 +464,16 @@ def cmd_knockout(args) -> None:
             a_bot, b_bot, args.series_matches, seed_h1, args.max_ticks, args.timeout_ms,
             h1_dir, tie_dir / "reg_half1_stats.json", jitter=args.jitter,
             save_replays="goals", stamina_kick=args.stamina_kick,
+            stamina=args.stamina, variable_kick=args.variable_kick,
+            curve_shots=args.curve_shots,
             player_stats=args.player_stats, open_stats=args.open_stats,
         )
         h2_stats = run_half_batch(
             b_bot, a_bot, args.series_matches, seed_h2, args.max_ticks, args.timeout_ms,
             h2_dir, tie_dir / "reg_half2_stats.json", jitter=args.jitter,
             save_replays="goals", stamina_kick=args.stamina_kick,
+            stamina=args.stamina, variable_kick=args.variable_kick,
+            curve_shots=args.curve_shots,
             player_stats=args.player_stats, open_stats=args.open_stats,
         )
         for m_idx in range(args.series_matches):
@@ -504,12 +521,16 @@ def cmd_knockout(args) -> None:
                 a_bot, b_bot, 1, seed_h1, args.max_ticks, args.timeout_ms,
                 h1_dir, tie_dir / f"tb{tb_round:02d}_half1_stats.json", jitter=args.jitter,
                 stamina_kick=args.stamina_kick,
+                stamina=args.stamina, variable_kick=args.variable_kick,
+                curve_shots=args.curve_shots,
                 player_stats=args.player_stats, open_stats=args.open_stats,
             )
             h2_stats = run_half_batch(
                 b_bot, a_bot, 1, seed_h2, args.max_ticks, args.timeout_ms,
                 h2_dir, tie_dir / f"tb{tb_round:02d}_half2_stats.json", jitter=args.jitter,
                 stamina_kick=args.stamina_kick,
+                stamina=args.stamina, variable_kick=args.variable_kick,
+                curve_shots=args.curve_shots,
                 player_stats=args.player_stats, open_stats=args.open_stats,
             )
             h1_m = h1_stats["matches"][0]
@@ -604,6 +625,9 @@ def main() -> None:
     p_md.add_argument("--timeout-ms", type=int, default=16, help="Per-batch IPC timeout in ms (default: 16ms = 60 FPS real-time budget)")
     p_md.add_argument("--jitter", type=float, default=0.0)
     p_md.add_argument("--stamina-kick", action="store_true", default=False)
+    p_md.add_argument("--stamina", action="store_true", default=False)
+    p_md.add_argument("--variable-kick", action="store_true", default=False)
+    p_md.add_argument("--curve-shots", action="store_true", default=False)
     p_md.add_argument("--player-stats", action="store_true", default=False)
     p_md.add_argument("--open-stats", action="store_true", default=False)
     p_md.set_defaults(func=cmd_matchday)
@@ -622,6 +646,9 @@ def main() -> None:
     p_ko.add_argument("--timeout-ms", type=int, default=16, help="Per-batch IPC timeout in ms (default: 16ms = 60 FPS real-time budget)")
     p_ko.add_argument("--jitter", type=float, default=0.0)
     p_ko.add_argument("--stamina-kick", action="store_true", default=False)
+    p_ko.add_argument("--stamina", action="store_true", default=False)
+    p_ko.add_argument("--variable-kick", action="store_true", default=False)
+    p_ko.add_argument("--curve-shots", action="store_true", default=False)
     p_ko.add_argument("--player-stats", action="store_true", default=False)
     p_ko.add_argument("--open-stats", action="store_true", default=False)
     p_ko.set_defaults(func=cmd_knockout)

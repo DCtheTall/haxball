@@ -47,9 +47,11 @@ fn mirror_input_x(bits: u8) -> u8 {
 ///   each player tuple is `[x, y, vx, vy, stamina]`.
 fn write_env_observations(state: &GameState, out_env: &mut [f32]) {
     let active = state.active_players;
-    let include_stamina = state.config.stamina_kick_enabled;
+    let include_stamina = state.config.stamina_enabled;
+    let include_curve = state.config.curve_shots_enabled;
+    let ball_dim = if include_curve { 5 } else { 4 };
     let per_player = if include_stamina { 5 } else { 4 };
-    let obs_dim = 4 + per_player * active;
+    let obs_dim = ball_dim + per_player * active;
     let inv_pw = 1.0 / state.config.pitch_half_width.max(1.0);
     let inv_ph = 1.0 / state.config.pitch_half_height.max(1.0);
     let inv_v = 1.0 / VEL_NORM;
@@ -67,8 +69,11 @@ fn write_env_observations(state: &GameState, out_env: &mut [f32]) {
         out_env[base + 1] = state.ball.pos.y * inv_ph;
         out_env[base + 2] = mirror * state.ball.vel.x * inv_v;
         out_env[base + 3] = state.ball.vel.y * inv_v;
+        if include_curve {
+            out_env[base + 4] = mirror * state.ball.omega;
+        }
 
-        let mut cursor = base + 4;
+        let mut cursor = base + ball_dim;
         let write_player = |buf: &mut [f32], cur: &mut usize, idx: usize| {
             let p = &state.players[idx];
             buf[*cur] = mirror * p.pos.x * inv_pw;
@@ -129,6 +134,9 @@ impl VecHaxBallEnv {
         auto_reset = true,
         mirror_blue_actions = true,
         stamina_kick_enabled = false,
+        stamina_enabled = false,
+        variable_kick_enabled = false,
+        curve_shots_enabled = false,
         player_stats_enabled = false
     ))]
     #[allow(clippy::too_many_arguments)]
@@ -143,6 +151,9 @@ impl VecHaxBallEnv {
         auto_reset: bool,
         mirror_blue_actions: bool,
         stamina_kick_enabled: bool,
+        stamina_enabled: bool,
+        variable_kick_enabled: bool,
+        curve_shots_enabled: bool,
         player_stats_enabled: bool,
     ) -> PyResult<Self> {
         if num_envs == 0 {
@@ -174,11 +185,17 @@ impl VecHaxBallEnv {
         config.match_duration_ticks = max_ticks;
         config.score_limit = score_limit;
         config.kickoff_jitter = kickoff_jitter;
+        config.stamina_kick_enabled = stamina_kick_enabled;
+        config.stamina_enabled = stamina_enabled;
+        config.variable_kick_enabled = variable_kick_enabled;
+        config.curve_shots_enabled = curve_shots_enabled;
         config.player_stats_enabled = player_stats_enabled;
-        config.stamina_kick_enabled = stamina_kick_enabled || player_stats_enabled;
+        config.sync_feature_flags();
 
         let active_players = team_size * 2;
-        let obs_dim = 4 + (if config.stamina_kick_enabled { 5 } else { 4 }) * active_players;
+        let ball_dim = if config.curve_shots_enabled { 5 } else { 4 };
+        let per_player = if config.stamina_enabled { 5 } else { 4 };
+        let obs_dim = ball_dim + per_player * active_players;
 
         let envs: Vec<GameState> = (0..num_envs)
             .map(|i| {
@@ -273,13 +290,14 @@ impl VecHaxBallEnv {
     /// - `rewards`: float32 `(num_envs, active_players)`
     /// - `dones`: bool `(num_envs,)`
     /// - `scores`: uint8 `(num_envs, 2)`
-    #[pyo3(signature = (actions, ticks = 1))]
+    #[pyo3(signature = (actions, ticks = 1, curves = None))]
     #[allow(clippy::type_complexity)]
     fn step_batch<'py>(
         &mut self,
         py: Python<'py>,
         actions: PyReadonlyArray2<'py, u8>,
         ticks: u32,
+        curves: Option<PyReadonlyArray2<'py, i8>>,
     ) -> PyResult<(
         Bound<'py, PyArray3<f32>>,
         Bound<'py, PyArray2<f32>>,
@@ -293,6 +311,18 @@ impl VecHaxBallEnv {
                 self.num_envs, self.active_players, shape
             )));
         }
+        let curves_vec: Option<Vec<i8>> = if let Some(c) = curves {
+            let cshape = c.shape();
+            if cshape.len() != 2 || cshape[0] != self.num_envs || cshape[1] != self.active_players {
+                return Err(PyValueError::new_err(format!(
+                    "curves must have shape ({}, {}), got {:?}",
+                    self.num_envs, self.active_players, cshape
+                )));
+            }
+            Some(c.as_array().iter().copied().collect())
+        } else {
+            None
+        };
         if ticks == 0 {
             return Err(PyValueError::new_err("ticks must be >= 1"));
         }
@@ -337,7 +367,16 @@ impl VecHaxBallEnv {
                             } else {
                                 raw
                             };
-                            parsed[p] = PlayerInput::new(bits);
+                            let raw_curve = curves_vec
+                                .as_ref()
+                                .map(|cv| cv[act_base + p])
+                                .unwrap_or(0);
+                            let curve = if mirror_blue && p >= team_size {
+                                raw_curve.saturating_neg()
+                            } else {
+                                raw_curve
+                            };
+                            parsed[p] = PlayerInput::with_curve(bits, curve);
                         }
 
                         let mut red_reward = 0.0_f32;
@@ -400,23 +439,29 @@ impl VecHaxBallEnv {
         Ok((obs_arr, rew_arr, done_arr, score_arr))
     }
 
-    /// Configures zero-sum stat weights `[cruise, sprint, kick, stamina, regen]` per player for one team (`0` = Red, `1` = Blue).
-    fn set_team_stat_weights(&mut self, team: usize, weights: Vec<[f32; 5]>) -> PyResult<()> {
+    /// Configures zero-sum stat weights `[cruise, sprint, kick, stamina, regen, (optional) finesse]` per player for one team (`0` = Red, `1` = Blue).
+    fn set_team_stat_weights(&mut self, team: usize, weights: Vec<Vec<f32>>) -> PyResult<()> {
         let team_enum = match team {
             0 => Team::Red,
             1 => Team::Blue,
             _ => return Err(PyValueError::new_err("team must be 0 (Red) or 1 (Blue)")),
         };
-        let core_weights: Vec<StatWeights> = weights
-            .into_iter()
-            .map(|w| StatWeights {
+        let mut core_weights = Vec::with_capacity(weights.len());
+        for w in weights {
+            if w.len() != 5 && w.len() != 6 {
+                return Err(PyValueError::new_err(
+                    "each player stat weight vector must have 5 or 6 floats",
+                ));
+            }
+            core_weights.push(StatWeights {
                 cruise: w[0],
                 sprint: w[1],
                 kick: w[2],
                 stamina: w[3],
                 regen: w[4],
-            })
-            .collect();
+                finesse: if w.len() == 6 { w[5] } else { 0.0 },
+            });
+        }
         for env in &mut self.envs {
             env.set_team_stat_weights(team_enum, &core_weights);
         }

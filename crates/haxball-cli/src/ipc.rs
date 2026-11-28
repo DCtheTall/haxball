@@ -58,6 +58,9 @@ pub struct IpcMatchState {
     pub scores: [u8; 2],
     /// `[x, y, vx, vy, radius]`
     pub ball: [f32; 5],
+    /// Ball angular velocity in `[-1.0, +1.0]` (present when `curve_shots_enabled` is true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ball_omega: Option<f32>,
     pub players: Vec<IpcPlayer>,
 }
 
@@ -66,6 +69,9 @@ pub struct IpcMatchState {
 pub struct IpcMatchAction {
     pub match_id: usize,
     pub inputs: Vec<u8>,
+    /// Optional per-player signed curve requests in `-100..=100` (defaults to 0 if omitted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<i8>,
 }
 
 fn default_sprint_accel_mult() -> f32 {
@@ -74,6 +80,22 @@ fn default_sprint_accel_mult() -> f32 {
 
 fn default_kick_power_mults() -> [f32; 4] {
     StadiumConfig::classic().kick_power_mults
+}
+
+fn default_magnus_coef() -> f32 {
+    StadiumConfig::classic().magnus_coef
+}
+
+fn default_spin_damping() -> f32 {
+    StadiumConfig::classic().spin_damping
+}
+
+fn default_kick_spin_carryover() -> f32 {
+    StadiumConfig::classic().kick_spin_carryover
+}
+
+fn default_max_curve_stamina_cost() -> f32 {
+    StadiumConfig::classic().max_curve_stamina_cost
 }
 
 fn default_fog_of_stats() -> bool {
@@ -94,10 +116,24 @@ pub enum HostMessage {
         kick_margin: f32,
         #[serde(default)]
         stamina_kick_enabled: bool,
+        #[serde(default)]
+        stamina_enabled: bool,
+        #[serde(default)]
+        variable_kick_enabled: bool,
+        #[serde(default)]
+        curve_shots_enabled: bool,
         #[serde(default = "default_sprint_accel_mult")]
         sprint_accel_mult: f32,
         #[serde(default = "default_kick_power_mults")]
         kick_power_mults: [f32; 4],
+        #[serde(default = "default_magnus_coef")]
+        magnus_coef: f32,
+        #[serde(default = "default_spin_damping")]
+        spin_damping: f32,
+        #[serde(default = "default_kick_spin_carryover")]
+        kick_spin_carryover: f32,
+        #[serde(default = "default_max_curve_stamina_cost")]
+        max_curve_stamina_cost: f32,
         #[serde(default)]
         player_stats_enabled: bool,
         #[serde(default = "default_fog_of_stats")]
@@ -173,6 +209,7 @@ fn snapshot_to_ipc(
     match_id: usize,
     obs: &ObservationSnapshot,
     include_stamina: bool,
+    include_curve: bool,
     include_stats: bool,
     viewer_team: Option<Team>,
     fog_of_stats: bool,
@@ -197,7 +234,7 @@ fn snapshot_to_ipc(
                 } else {
                     None
                 },
-                max_stamina: if show_attrs {
+                max_stamina: if show_attrs && include_stamina {
                     Some(p.max_stamina)
                 } else {
                     None
@@ -223,6 +260,11 @@ fn snapshot_to_ipc(
             obs.ball.vy,
             obs.ball.radius,
         ],
+        ball_omega: if include_curve {
+            Some(obs.ball.omega)
+        } else {
+            None
+        },
         players,
     }
 }
@@ -301,6 +343,7 @@ fn ipc_to_snapshot(
             vx: st.ball[2],
             vy: st.ball[3],
             radius: st.ball[4],
+            omega: st.ball_omega.unwrap_or(0.0),
         },
         active_players,
         players,
@@ -424,8 +467,15 @@ impl BatchedProcessTeam {
             goal_half_height: cfg.goal_half_height,
             kick_margin: cfg.kick_margin,
             stamina_kick_enabled: cfg.stamina_kick_enabled,
+            stamina_enabled: cfg.stamina_enabled,
+            variable_kick_enabled: cfg.variable_kick_enabled,
+            curve_shots_enabled: cfg.curve_shots_enabled,
             sprint_accel_mult: cfg.sprint_accel_mult,
             kick_power_mults: cfg.kick_power_mults,
+            magnus_coef: cfg.magnus_coef,
+            spin_damping: cfg.spin_damping,
+            kick_spin_carryover: cfg.kick_spin_carryover,
+            max_curve_stamina_cost: cfg.max_curve_stamina_cost,
             player_stats_enabled: cfg.player_stats_enabled,
             fog_of_stats: cfg.fog_of_stats,
         };
@@ -437,9 +487,11 @@ impl BatchedProcessTeam {
                     proc.team_name = team_name;
                 }
                 if cfg.player_stats_enabled {
+                    let features = cfg.active_stat_features();
                     if let Some(raw_roster) = roster {
                         for (slot, w) in raw_roster.into_iter().take(team_size).enumerate() {
-                            proc.roster[slot] = StatWeights::from(w).normalized();
+                            proc.roster[slot] =
+                                StatWeights::from(w).normalized_for_features(features);
                         }
                     }
                 }
@@ -478,7 +530,7 @@ impl BatchedProcessTeam {
         &self,
         expected_seq: u64,
         deadline: Instant,
-    ) -> Result<HashMap<usize, Vec<u8>>, String> {
+    ) -> Result<HashMap<usize, (Vec<u8>, Vec<i8>)>, String> {
         loop {
             let now = Instant::now();
             if now >= deadline {
@@ -498,7 +550,7 @@ impl BatchedProcessTeam {
                     }
                     let mut map = HashMap::with_capacity(actions.len());
                     for a in actions {
-                        map.insert(a.match_id, a.inputs);
+                        map.insert(a.match_id, (a.inputs, a.curves));
                     }
                     return Ok(map);
                 }
@@ -543,6 +595,9 @@ pub struct BatchedIpcOptions {
     pub score_limit: Option<u8>,
     pub kickoff_jitter: f32,
     pub stamina_kick_enabled: bool,
+    pub stamina_enabled: bool,
+    pub variable_kick_enabled: bool,
+    pub curve_shots_enabled: bool,
     pub player_stats_enabled: bool,
     pub fog_of_stats: bool,
     pub keyframe_interval: u32,
@@ -556,6 +611,7 @@ struct ActiveMatchSlot {
     seed: u64,
     state: GameState,
     raw_inputs: Vec<u8>,
+    raw_curves: Vec<u8>,
     keyframes: Vec<ReplayKeyframe>,
     goal_events: Vec<GoalEvent>,
     prev_scores: [u8; 2],
@@ -590,9 +646,13 @@ pub fn run_batched_ipc_matches(
         cfg.score_limit = score_limit;
     }
     cfg.kickoff_jitter = sanitize_jitter(opts.kickoff_jitter);
+    cfg.stamina_kick_enabled = opts.stamina_kick_enabled;
+    cfg.stamina_enabled = opts.stamina_enabled;
+    cfg.variable_kick_enabled = opts.variable_kick_enabled;
+    cfg.curve_shots_enabled = opts.curve_shots_enabled;
     cfg.player_stats_enabled = opts.player_stats_enabled;
     cfg.fog_of_stats = opts.fog_of_stats;
-    cfg.stamina_kick_enabled = opts.stamina_kick_enabled || opts.player_stats_enabled;
+    cfg.sync_feature_flags();
 
     let hard_tick_cap = if cfg.match_duration_ticks > 0 {
         cfg.match_duration_ticks
@@ -650,6 +710,7 @@ pub fn run_batched_ipc_matches(
                     seed,
                     state,
                     raw_inputs: Vec::new(),
+                    raw_curves: Vec::new(),
                     keyframes,
                     goal_events: Vec::new(),
                     prev_scores: [0, 0],
@@ -700,7 +761,8 @@ pub fn run_batched_ipc_matches(
                             snapshot_to_ipc(
                                 *mid,
                                 obs,
-                                cfg.stamina_kick_enabled,
+                                cfg.stamina_enabled,
+                                cfg.curve_shots_enabled,
                                 true,
                                 Some(Team::Red),
                                 true,
@@ -716,7 +778,8 @@ pub fn run_batched_ipc_matches(
                             snapshot_to_ipc(
                                 *mid,
                                 obs,
-                                cfg.stamina_kick_enabled,
+                                cfg.stamina_enabled,
+                                cfg.curve_shots_enabled,
                                 true,
                                 Some(Team::Blue),
                                 true,
@@ -734,7 +797,8 @@ pub fn run_batched_ipc_matches(
                             snapshot_to_ipc(
                                 *mid,
                                 obs,
-                                cfg.stamina_kick_enabled,
+                                cfg.stamina_enabled,
+                                cfg.curve_shots_enabled,
                                 cfg.player_stats_enabled,
                                 None,
                                 false,
@@ -770,9 +834,10 @@ pub fn run_batched_ipc_matches(
 
                 match &red_map {
                     Some(map) => {
-                        if let Some(inps) = map.get(&slot.match_id) {
+                        if let Some((inps, curves)) = map.get(&slot.match_id) {
                             for (i, &b) in inps.iter().take(team_size).enumerate() {
-                                tick_inputs[i] = PlayerInput::new(b);
+                                let c = curves.get(i).copied().unwrap_or(0);
+                                tick_inputs[i] = PlayerInput::with_curve(b, c);
                             }
                         } else {
                             slot.red_faults += 1;
@@ -783,9 +848,10 @@ pub fn run_batched_ipc_matches(
 
                 match &blue_map {
                     Some(map) => {
-                        if let Some(inps) = map.get(&slot.match_id) {
+                        if let Some((inps, curves)) = map.get(&slot.match_id) {
                             for (i, &b) in inps.iter().take(team_size).enumerate() {
-                                tick_inputs[team_size + i] = PlayerInput::new(b);
+                                let c = curves.get(i).copied().unwrap_or(0);
+                                tick_inputs[team_size + i] = PlayerInput::with_curve(b, c);
                             }
                         } else {
                             slot.blue_faults += 1;
@@ -796,7 +862,10 @@ pub fn run_batched_ipc_matches(
 
                 if record_replays {
                     for inp in tick_inputs.iter().take(active_players) {
-                        slot.raw_inputs.push(inp.0);
+                        slot.raw_inputs.push(inp.buttons);
+                        if cfg.curve_shots_enabled {
+                            slot.raw_curves.push(inp.kick_curve as u8);
+                        }
                     }
                 }
 
@@ -862,6 +931,9 @@ pub fn run_batched_ipc_matches(
                         score_limit: cfg.score_limit,
                         kickoff_jitter: cfg.kickoff_jitter,
                         stamina_kick_enabled: cfg.stamina_kick_enabled,
+                        stamina_enabled: cfg.stamina_enabled,
+                        variable_kick_enabled: cfg.variable_kick_enabled,
+                        curve_shots_enabled: cfg.curve_shots_enabled,
                         player_stats_enabled: cfg.player_stats_enabled,
                         player_stat_weights: if cfg.player_stats_enabled {
                             let active = opts.team_size * 2;
@@ -887,6 +959,11 @@ pub fn run_batched_ipc_matches(
                         blue_faults: slot.blue_faults,
                     },
                     inputs_b64: BASE64.encode(&slot.raw_inputs),
+                    curves_b64: if cfg.curve_shots_enabled {
+                        Some(BASE64.encode(&slot.raw_curves))
+                    } else {
+                        None
+                    },
                     keyframes: slot.keyframes,
                 })
             } else {
@@ -935,8 +1012,15 @@ pub fn serve_builtin_bot_stdio(bot_name: &str) -> Result<(), String> {
                 goal_half_height,
                 kick_margin,
                 stamina_kick_enabled,
+                stamina_enabled,
+                variable_kick_enabled,
+                curve_shots_enabled,
                 sprint_accel_mult,
                 kick_power_mults,
+                magnus_coef,
+                spin_damping,
+                kick_spin_carryover,
+                max_curve_stamina_cost,
                 player_stats_enabled,
                 fog_of_stats,
             } => {
@@ -946,11 +1030,19 @@ pub fn serve_builtin_bot_stdio(bot_name: &str) -> Result<(), String> {
                 cfg.pitch_half_height = pitch_half_height;
                 cfg.goal_half_height = goal_half_height;
                 cfg.kick_margin = kick_margin;
+                cfg.stamina_kick_enabled = stamina_kick_enabled;
+                cfg.stamina_enabled = stamina_enabled;
+                cfg.variable_kick_enabled = variable_kick_enabled;
+                cfg.curve_shots_enabled = curve_shots_enabled;
                 cfg.player_stats_enabled = player_stats_enabled;
                 cfg.fog_of_stats = fog_of_stats;
-                cfg.stamina_kick_enabled = stamina_kick_enabled || player_stats_enabled;
+                cfg.sync_feature_flags();
                 cfg.sprint_accel_mult = sprint_accel_mult;
                 cfg.kick_power_mults = kick_power_mults;
+                cfg.magnus_coef = magnus_coef;
+                cfg.spin_damping = spin_damping;
+                cfg.kick_spin_carryover = kick_spin_carryover;
+                cfg.max_curve_stamina_cost = max_curve_stamina_cost;
                 controllers.clear();
 
                 let reply = BotMessage::Ready {
@@ -987,7 +1079,12 @@ pub fn serve_builtin_bot_stdio(bot_name: &str) -> Result<(), String> {
                     ctrl.act(&obs, &mut buf[..team_size]);
                     actions.push(IpcMatchAction {
                         match_id: st.match_id,
-                        inputs: buf[..team_size].iter().map(|p| p.0).collect(),
+                        inputs: buf[..team_size].iter().map(|p| p.buttons).collect(),
+                        curves: if cfg.curve_shots_enabled {
+                            buf[..team_size].iter().map(|p| p.kick_curve).collect()
+                        } else {
+                            Vec::new()
+                        },
                     });
                 }
 

@@ -20,6 +20,7 @@ fn elastic_head_on_collision_conserves_momentum() {
         b_coef: 1.0,
         c_group: collision_flags::RED,
         c_mask: collision_flags::ALL,
+        omega: 0.0,
     };
     let mut b = Disk {
         pos: Vec2::new(9.0, 0.0),
@@ -30,6 +31,7 @@ fn elastic_head_on_collision_conserves_momentum() {
         b_coef: 1.0,
         c_group: collision_flags::BALL,
         c_mask: collision_flags::ALL,
+        omega: 0.0,
     };
 
     let p_before = (1.0 / a.inv_mass) * a.vel.x + (1.0 / b.inv_mass) * b.vel.x;
@@ -74,6 +76,7 @@ fn curved_arc_blocks_disc_from_both_sides() {
         b_coef: 0.5,
         c_group: collision_flags::BLUE,
         c_mask: collision_flags::RED_KO,
+        omega: 0.0,
     };
     assert!(resolve_disc_segment(&mut blue, &arc));
     assert!(
@@ -97,6 +100,7 @@ fn curved_arc_blocks_disc_from_both_sides() {
         b_coef: 0.5,
         c_group: collision_flags::RED,
         c_mask: collision_flags::RED_KO,
+        omega: 0.0,
     };
     assert!(resolve_disc_segment(&mut red, &arc));
     assert!(
@@ -129,6 +133,7 @@ fn plane_collision_keeps_disc_inside_bounds() {
         b_coef: 0.5,
         c_group: collision_flags::RED,
         c_mask: collision_flags::WALL,
+        omega: 0.0,
     };
     assert!(resolve_disc_plane(&mut disc, &plane));
     assert!((disc.pos.x - (-405.0)).abs() < 1e-4);
@@ -142,8 +147,8 @@ fn kickoff_barrier_blocks_defending_team_until_ball_touch() {
 
     // Blue (index 1) runs left toward the center circle while Red stands still
     let blue_left = [
-        PlayerInput(PlayerInput::NONE),
-        PlayerInput(PlayerInput::LEFT),
+        PlayerInput::new(PlayerInput::NONE),
+        PlayerInput::new(PlayerInput::LEFT),
     ];
     for _ in 0..120 {
         state.step(&blue_left);
@@ -160,8 +165,8 @@ fn kickoff_barrier_blocks_defending_team_until_ball_touch() {
 
     // Now Red runs right and touches the ball at (0, 0)
     let red_right = [
-        PlayerInput(PlayerInput::RIGHT),
-        PlayerInput(PlayerInput::LEFT),
+        PlayerInput::new(PlayerInput::RIGHT),
+        PlayerInput::new(PlayerInput::LEFT),
     ];
     for _ in 0..150 {
         state.step(&red_right);
@@ -188,8 +193,8 @@ fn kick_applies_impulse_and_sets_cooldown() {
     state.ball.pos = Vec2::ZERO;
 
     state.step(&[
-        PlayerInput(PlayerInput::KICK),
-        PlayerInput(PlayerInput::NONE),
+        PlayerInput::new(PlayerInput::KICK),
+        PlayerInput::new(PlayerInput::NONE),
     ]);
 
     assert!(
@@ -237,10 +242,10 @@ fn bit_exact_determinism_over_full_match_and_snapshot_roundtrip() {
 
     for t in 0..1200_u32 {
         let inputs = [
-            PlayerInput(((t / 7) as u8) & 0x1F),
-            PlayerInput(((t / 11 + 3) as u8) & 0x1F),
-            PlayerInput(((t / 5 + 9) as u8) & 0x1F),
-            PlayerInput(((t / 13 + 17) as u8) & 0x1F),
+            PlayerInput::new(((t / 7) as u8) & 0x1F),
+            PlayerInput::new(((t / 11 + 3) as u8) & 0x1F),
+            PlayerInput::new(((t / 5 + 9) as u8) & 0x1F),
+            PlayerInput::new(((t / 13 + 17) as u8) & 0x1F),
         ];
         s1.step(&inputs);
         s2.step(&inputs);
@@ -261,10 +266,10 @@ fn bit_exact_determinism_over_full_match_and_snapshot_roundtrip() {
     s3.load_bytes(mid_snapshot.as_ref().unwrap()).unwrap();
     for t in 601..1200_u32 {
         let inputs = [
-            PlayerInput(((t / 7) as u8) & 0x1F),
-            PlayerInput(((t / 11 + 3) as u8) & 0x1F),
-            PlayerInput(((t / 5 + 9) as u8) & 0x1F),
-            PlayerInput(((t / 13 + 17) as u8) & 0x1F),
+            PlayerInput::new(((t / 7) as u8) & 0x1F),
+            PlayerInput::new(((t / 11 + 3) as u8) & 0x1F),
+            PlayerInput::new(((t / 5 + 9) as u8) & 0x1F),
+            PlayerInput::new(((t / 13 + 17) as u8) & 0x1F),
         ];
         s3.step(&inputs);
     }
@@ -280,8 +285,8 @@ fn bit_exact_determinism_over_full_match_and_snapshot_roundtrip() {
 fn snapshot_load_validates_errors_and_clears_inactive_slots() {
     let mut s_1v1 = GameState::new(11, 1);
     s_1v1.step(&[
-        PlayerInput(PlayerInput::RIGHT),
-        PlayerInput(PlayerInput::LEFT),
+        PlayerInput::new(PlayerInput::RIGHT),
+        PlayerInput::new(PlayerInput::LEFT),
     ]);
     let valid_bytes = s_1v1.to_bytes();
 
@@ -358,12 +363,12 @@ fn snapshot_load_validates_errors_and_clears_inactive_slots() {
         }
     }
     let inputs_3v3 = [
-        PlayerInput(PlayerInput::RIGHT),
-        PlayerInput(PlayerInput::RIGHT | PlayerInput::DOWN),
-        PlayerInput(PlayerInput::RIGHT | PlayerInput::UP),
-        PlayerInput(PlayerInput::LEFT),
-        PlayerInput(PlayerInput::LEFT | PlayerInput::DOWN),
-        PlayerInput(PlayerInput::LEFT | PlayerInput::UP),
+        PlayerInput::new(PlayerInput::RIGHT),
+        PlayerInput::new(PlayerInput::RIGHT | PlayerInput::DOWN),
+        PlayerInput::new(PlayerInput::RIGHT | PlayerInput::UP),
+        PlayerInput::new(PlayerInput::LEFT),
+        PlayerInput::new(PlayerInput::LEFT | PlayerInput::DOWN),
+        PlayerInput::new(PlayerInput::LEFT | PlayerInput::UP),
     ];
     for _ in 0..60 {
         s_3v3.step(&inputs_3v3);
@@ -385,7 +390,7 @@ fn snapshot_load_validates_errors_and_clears_inactive_slots() {
             assert!(d >= p.radius * 2.0, "5v5 spawn overlap between {i} and {j}");
         }
     }
-    s_5v5.step(&[PlayerInput(PlayerInput::RIGHT); 10]);
+    s_5v5.step(&[PlayerInput::new(PlayerInput::RIGHT); 10]);
     let snap_5v5 = s_5v5.to_bytes();
     let mut restored_5v5 = GameState::with_config(55, 5, StadiumConfig::huge());
     restored_5v5.load_bytes(&snap_5v5).unwrap();
@@ -406,7 +411,7 @@ fn match_finishes_on_score_limit_and_duration_limit() {
     assert_eq!(state.scores, [1, 0]);
     assert_eq!(state.phase, GamePhase::Finished);
     let tick_at_finish = state.tick;
-    state.step(&[PlayerInput(PlayerInput::RIGHT), PlayerInput::default()]);
+    state.step(&[PlayerInput::new(PlayerInput::RIGHT), PlayerInput::default()]);
     assert_eq!(
         state.tick, tick_at_finish,
         "Finished match should not advance"
@@ -470,7 +475,7 @@ fn stamina_flag_disabled_preserves_legacy_determinism_and_hxb1() {
             PlayerInput::RIGHT
         };
         let base_b = PlayerInput::LEFT;
-        legacy.step(&[PlayerInput(base_r), PlayerInput(base_b)]);
+        legacy.step(&[PlayerInput::new(base_r), PlayerInput::new(base_b)]);
 
         // Set sprint + power kick bits on the second sim; when disabled they must be ignored
         let hi_r = PlayerInput::with_kick_power(
@@ -502,10 +507,10 @@ fn stamina_sprint_drains_jog_regens_and_idle_recovers_faster() {
 
     for _ in 0..30 {
         s_sprint.step(&[
-            PlayerInput(PlayerInput::RIGHT | PlayerInput::SPRINT),
+            PlayerInput::new(PlayerInput::RIGHT | PlayerInput::SPRINT),
             PlayerInput::default(),
         ]);
-        s_jog.step(&[PlayerInput(PlayerInput::RIGHT), PlayerInput::default()]);
+        s_jog.step(&[PlayerInput::new(PlayerInput::RIGHT), PlayerInput::default()]);
     }
 
     assert!(
@@ -524,7 +529,7 @@ fn stamina_sprint_drains_jog_regens_and_idle_recovers_faster() {
     let mut s_idle_rec = s_sprint.clone();
     let before = s_sprint.stamina[0];
     for _ in 0..20 {
-        s_jog_rec.step(&[PlayerInput(PlayerInput::RIGHT), PlayerInput::default()]);
+        s_jog_rec.step(&[PlayerInput::new(PlayerInput::RIGHT), PlayerInput::default()]);
         s_idle_rec.step(&[PlayerInput::default(), PlayerInput::default()]);
     }
     assert!(
@@ -614,7 +619,7 @@ fn stamina_hxb2_snapshot_roundtrip_is_bit_exact() {
             PlayerInput::RIGHT | PlayerInput::SPRINT | if tick == 20 { PlayerInput::KICK } else { 0 },
             PlayerInput::KICK_POWER_POWER,
         );
-        s.step(&[r0, PlayerInput(PlayerInput::DOWN), PlayerInput(PlayerInput::LEFT), PlayerInput::default()]);
+        s.step(&[r0, PlayerInput::new(PlayerInput::DOWN), PlayerInput::new(PlayerInput::LEFT), PlayerInput::default()]);
     }
     let snap = s.to_bytes();
     assert_eq!(&snap[0..4], b"HXB2", "stamina mode must emit HXB2 snapshots");
@@ -626,7 +631,7 @@ fn stamina_hxb2_snapshot_roundtrip_is_bit_exact() {
 
     // Step both forward and confirm identical trajectory
     for _ in 0..30 {
-        let inp = [PlayerInput(PlayerInput::RIGHT | PlayerInput::SPRINT); 4];
+        let inp = [PlayerInput::new(PlayerInput::RIGHT | PlayerInput::SPRINT); 4];
         s.step(&inp);
         restored.step(&inp);
     }
@@ -651,6 +656,7 @@ fn stat_weights_zero_sum_normalization_and_compound_sprint_clamp() {
         kick: 1.0,
         stamina: 1.0,
         regen: -1.0,
+        finesse: 0.0,
     };
     let norm = bad.normalized();
     let sum = norm.cruise + norm.sprint + norm.kick + norm.stamina + norm.regen;
@@ -666,6 +672,7 @@ fn stat_weights_zero_sum_normalization_and_compound_sprint_clamp() {
         kick: -1.0,
         stamina: -0.5,
         regen: -0.5,
+        finesse: 0.0,
     }
     .to_validated_attributes();
     assert!((maxed_speed.cruise_accel - 0.125).abs() < 1e-6);
@@ -694,6 +701,7 @@ fn player_stats_zero_weights_match_v3_physics_and_flag_off_ignores_weights() {
                 kick: 1.0,
                 stamina: -0.4,
                 regen: -0.6,
+                finesse: 0.0,
             },
             StatWeights::default(),
         ],
@@ -704,8 +712,8 @@ fn player_stats_zero_weights_match_v3_physics_and_flag_off_ignores_weights() {
                 PlayerInput::RIGHT | PlayerInput::SPRINT | if tick == 30 { PlayerInput::KICK } else { 0 },
                 PlayerInput::KICK_POWER_POWER,
             ),
-            PlayerInput(PlayerInput::UP),
-            PlayerInput(PlayerInput::LEFT),
+            PlayerInput::new(PlayerInput::UP),
+            PlayerInput::new(PlayerInput::LEFT),
             PlayerInput::default(),
         ];
         s_ref.step(&inp);
@@ -725,8 +733,8 @@ fn player_stats_zero_weights_match_v3_physics_and_flag_off_ignores_weights() {
                 PlayerInput::RIGHT | PlayerInput::SPRINT | if tick == 30 { PlayerInput::KICK } else { 0 },
                 PlayerInput::KICK_POWER_MEDIUM,
             ),
-            PlayerInput(PlayerInput::DOWN),
-            PlayerInput(PlayerInput::LEFT | PlayerInput::SPRINT),
+            PlayerInput::new(PlayerInput::DOWN),
+            PlayerInput::new(PlayerInput::LEFT | PlayerInput::SPRINT),
             PlayerInput::default(),
         ];
         s_zero.step(&inp);
@@ -753,6 +761,7 @@ fn player_stats_archetypes_differentiate_physics_and_roundtrip_hxb2() {
         kick: 1.00,
         stamina: -0.40,
         regen: -0.60,
+        finesse: 0.0,
     };
     let presser = StatWeights {
         cruise: 0.80,
@@ -760,6 +769,7 @@ fn player_stats_archetypes_differentiate_physics_and_roundtrip_hxb2() {
         kick: -0.60,
         stamina: 0.20,
         regen: 0.20,
+        finesse: 0.0,
     };
     let marathon = StatWeights {
         cruise: -0.50,
@@ -767,6 +777,7 @@ fn player_stats_archetypes_differentiate_physics_and_roundtrip_hxb2() {
         kick: 0.00,
         stamina: 1.00,
         regen: 0.00,
+        finesse: 0.0,
     };
     let gk = StatWeights {
         cruise: -0.50,
@@ -774,6 +785,7 @@ fn player_stats_archetypes_differentiate_physics_and_roundtrip_hxb2() {
         kick: 0.20,
         stamina: -0.60,
         regen: 0.60,
+        finesse: 0.0,
     };
     s.set_team_stat_weights(Team::Red, &[striker, presser]);
     s.set_team_stat_weights(Team::Blue, &[marathon, gk]);
@@ -787,10 +799,10 @@ fn player_stats_archetypes_differentiate_physics_and_roundtrip_hxb2() {
     s.phase = GamePhase::Playing;
     for _ in 0..20 {
         s.step(&[
-            PlayerInput(PlayerInput::RIGHT),
-            PlayerInput(PlayerInput::RIGHT),
-            PlayerInput(PlayerInput::NONE),
-            PlayerInput(PlayerInput::NONE),
+            PlayerInput::new(PlayerInput::RIGHT),
+            PlayerInput::new(PlayerInput::RIGHT),
+            PlayerInput::new(PlayerInput::NONE),
+            PlayerInput::new(PlayerInput::NONE),
         ]);
     }
     assert!(
@@ -816,10 +828,282 @@ fn player_stats_archetypes_differentiate_physics_and_roundtrip_hxb2() {
     s_kick.phase = GamePhase::Playing;
     s_kick.players[0].pos = Vec2::new(-22.0, 0.0);
     s_kick.ball.pos = Vec2::ZERO;
-    s_kick.step(&[PlayerInput(PlayerInput::KICK), PlayerInput::default()]);
+    s_kick.step(&[PlayerInput::new(PlayerInput::KICK), PlayerInput::default()]);
     assert!(
         s_kick.ball.vel.x > 6.8,
         "striker standard kick should exceed 6.8 u/tick, got {}",
         s_kick.ball.vel.x
     );
+}
+
+#[test]
+fn curve_flag_off_is_bit_exact() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.stamina_kick_enabled = true;
+    let mut s_straight = GameState::with_config(101, 1, cfg);
+    let mut s_curve_req = GameState::with_config(101, 1, cfg);
+    s_straight.phase = GamePhase::Playing;
+    s_curve_req.phase = GamePhase::Playing;
+    s_straight.players[0].pos = Vec2::new(-22.0, 0.0);
+    s_curve_req.players[0].pos = Vec2::new(-22.0, 0.0);
+
+    s_straight.step(&[PlayerInput::new(PlayerInput::KICK), PlayerInput::default()]);
+    s_curve_req.step(&[
+        PlayerInput::with_curve(PlayerInput::KICK, 100),
+        PlayerInput::default(),
+    ]);
+    assert_eq!(s_straight.state_hash(), s_curve_req.state_hash());
+    assert_eq!(s_curve_req.ball.omega, 0.0);
+    assert_eq!(s_curve_req.ball.pos.y, 0.0);
+}
+
+#[test]
+fn magnus_bend_calibration_and_symmetry() {
+    let mut cfg = StadiumConfig::huge();
+    cfg.curve_shots_enabled = true;
+    let mut s_pos = GameState::with_config(1, 1, cfg);
+    let mut s_neg = GameState::with_config(1, 1, cfg);
+    s_pos.phase = GamePhase::Playing;
+    s_neg.phase = GamePhase::Playing;
+    // Move players out of the way and launch a 5.5 u/tick shot with peak omega = ±1.0
+    s_pos.players[0].pos = Vec2::new(-600.0, -250.0);
+    s_pos.players[1].pos = Vec2::new(600.0, -250.0);
+    s_neg.players[0].pos = Vec2::new(-600.0, -250.0);
+    s_neg.players[1].pos = Vec2::new(600.0, -250.0);
+    s_pos.ball.pos = Vec2::new(-210.0, 0.0);
+    s_neg.ball.pos = Vec2::new(-210.0, 0.0);
+    s_pos.ball.vel = Vec2::new(5.5, 0.0);
+    s_neg.ball.vel = Vec2::new(5.5, 0.0);
+    s_pos.ball.omega = 1.0;
+    s_neg.ball.omega = -1.0;
+
+    let idle = [PlayerInput::default(), PlayerInput::default()];
+    for _ in 0..120 {
+        s_pos.step(&idle);
+        s_neg.step(&idle);
+        if s_pos.ball.pos.x >= 210.0 {
+            break;
+        }
+    }
+    // Across ~420 units at 5.5 u/tick with magnus_coef=0.015 & spin_damping=0.985,
+    // Magnus bend should be strong (~150..185 units) and perfectly symmetric for ±omega.
+    assert!(
+        s_pos.ball.pos.y > 140.0 && s_pos.ball.pos.y < 200.0,
+        "expected strong lateral bend in (140, 200), got {}",
+        s_pos.ball.pos.y
+    );
+    assert!(
+        (s_pos.ball.pos.y + s_neg.ball.pos.y).abs() < 1e-3,
+        "opposite spin should bend symmetrically: pos={} neg={}",
+        s_pos.ball.pos.y,
+        s_neg.ball.pos.y
+    );
+}
+
+#[test]
+fn spin_air_damping_and_wall_english_single_apply() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.curve_shots_enabled = true;
+    let mut s = GameState::with_config(2, 1, cfg);
+    s.phase = GamePhase::Playing;
+    s.players[0].pos = Vec2::new(-300.0, 0.0);
+    s.players[1].pos = Vec2::new(300.0, 0.0);
+    s.ball.pos = Vec2::ZERO;
+    s.ball.vel = Vec2::ZERO;
+    s.ball.omega = 1.0;
+
+    let idle = [PlayerInput::default(), PlayerInput::default()];
+    for _ in 0..60 {
+        s.step(&idle);
+    }
+    let expected = 0.985_f32.powi(60);
+    assert!(
+        (s.ball.omega - expected).abs() < 1e-4,
+        "60-tick spin damping expected {}, got {}",
+        expected,
+        s.ball.omega
+    );
+
+    // Now bounce ball straight into top sideline (y = -170) with omega = +1.0 and verify single 0.5x decay + tangential english.
+    s.ball.pos = Vec2::new(0.0, -cfg.pitch_half_height + cfg.ball_radius + 1.0);
+    s.ball.vel = Vec2::new(0.0, -4.0);
+    s.ball.omega = 1.0;
+    s.step(&idle);
+    // Should retain 0.50 * 0.985 = 0.4925 (NOT 0.5^3 * 0.985 from 3 collision iterations!)
+    assert!(
+        (s.ball.omega - 0.50 * 0.985).abs() < 1e-3,
+        "wall bounce should decay spin once (0.4925), got {}",
+        s.ball.omega
+    );
+    assert!(
+        s.ball.vel.x.abs() > 0.15,
+        "wall english should impart tangential velocity, got vx={}",
+        s.ball.vel.x
+    );
+}
+
+#[test]
+fn kick_carryover_and_stamina_priority_deduction() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.stamina_enabled = true;
+    cfg.variable_kick_enabled = true;
+    cfg.curve_shots_enabled = true;
+    let mut s = GameState::with_config(3, 1, cfg);
+    s.phase = GamePhase::Playing;
+    s.players[0].pos = Vec2::new(-22.0, 0.0);
+    s.ball.pos = Vec2::ZERO;
+
+    // 1. Full stamina STANDARD kick (cost 0.12) + full curve (cost 0.10) => remaining 0.78, omega = 0.65 * 0.985
+    s.step(&[
+        PlayerInput::with_curve(PlayerInput::KICK, 100),
+        PlayerInput::default(),
+    ]);
+    assert!((s.stamina[0] - 0.78).abs() < 1e-4, "stamina={}", s.stamina[0]);
+    assert!(
+        (s.ball.omega - 0.65 * 0.985).abs() < 1e-3,
+        "omega={}",
+        s.ball.omega
+    );
+
+    // 2. Straight follow-up kick from Blue carries over 25% of previous spin (0.25x)
+    s.ball.omega = 0.80;
+    s.ball.pos = Vec2::ZERO;
+    s.ball.vel = Vec2::ZERO;
+    s.players[1].pos = Vec2::new(22.0, 0.0);
+    s.step(&[PlayerInput::default(), PlayerInput::new(PlayerInput::KICK)]);
+    assert!(
+        (s.ball.omega - 0.80 * 0.25 * 0.985).abs() < 1e-3,
+        "straight follow-up should retain 25% spin, got {}",
+        s.ball.omega
+    );
+
+    // 3. Low stamina priority: 0.17 stamina -> STANDARD kick takes 0.12, leaving 0.05 -> 50% of curve (0.05 / 0.10)
+    s.ball.omega = 0.0;
+    s.ball.pos = Vec2::ZERO;
+    s.ball.vel = Vec2::ZERO;
+    s.players[0].pos = Vec2::new(-22.0, 0.0);
+    s.kick_cooldowns[0] = 0;
+    s.prev_kick_pressed[0] = false;
+    s.stamina[0] = 0.17;
+    s.step(&[
+        PlayerInput::with_curve(PlayerInput::KICK, 100),
+        PlayerInput::default(),
+    ]);
+    assert!(s.stamina[0] <= 1e-5, "stamina should hit 0, got {}", s.stamina[0]);
+    assert!(
+        (s.ball.omega - 0.5 * 0.65 * 0.985).abs() < 1e-2,
+        "half-affordable curve expected ~0.320, got {}",
+        s.ball.omega
+    );
+}
+
+#[test]
+fn decoupled_flags_work_independently() {
+    // 1. Curve-only (no stamina, no variable kick): curve applies with zero stamina drain, kick stays 1.0x
+    let mut cfg_curve = StadiumConfig::classic();
+    cfg_curve.curve_shots_enabled = true;
+    let mut s_curve = GameState::with_config(10, 1, cfg_curve);
+    assert!(!s_curve.config.stamina_enabled);
+    assert!(!s_curve.config.variable_kick_enabled);
+    s_curve.phase = GamePhase::Playing;
+    s_curve.players[0].pos = Vec2::new(-22.0, 0.0);
+    s_curve.step(&[
+        PlayerInput::with_kick_power_and_curve(
+            PlayerInput::KICK,
+            PlayerInput::KICK_POWER_POWER,
+            100,
+        ),
+        PlayerInput::default(),
+    ]);
+    assert_eq!(s_curve.stamina[0], 1.0);
+    assert!((s_curve.ball.omega - 0.65 * 0.985).abs() < 1e-3);
+    assert!(
+        s_curve.ball.vel.x < 5.1,
+        "POWER tier should be ignored when variable_kick_enabled=false, got vx={}",
+        s_curve.ball.vel.x
+    );
+
+    // 2. Variable-kick-only + player_stats: trades cruise vs kick only!
+    let mut cfg_kick = StadiumConfig::classic();
+    cfg_kick.variable_kick_enabled = true;
+    cfg_kick.player_stats_enabled = true;
+    let mut s_kick = GameState::with_config(11, 1, cfg_kick);
+    assert!(!s_kick.config.stamina_enabled);
+    assert!(s_kick.config.variable_kick_enabled);
+    s_kick.set_player_stat_weights(&[
+        StatWeights {
+            cruise: -0.8,
+            sprint: 0.9, // inactive -> forced 0.0
+            kick: 0.8,
+            stamina: 0.9, // inactive -> forced 0.0
+            regen: -0.9,  // inactive -> forced 0.0
+            finesse: 0.9, // inactive -> forced 0.0
+        },
+        StatWeights::default(),
+    ]);
+    assert_eq!(s_kick.player_stat_weights[0].sprint, 0.0);
+    assert_eq!(s_kick.player_stat_weights[0].finesse, 0.0);
+    assert!((s_kick.player_stat_weights[0].cruise + s_kick.player_stat_weights[0].kick).abs() < 1e-4);
+    assert!(s_kick.player_attributes[0].max_kick_strength > 6.5);
+}
+
+#[test]
+fn finesse_6stat_zero_sum_and_stamina_cost_scaling() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.stamina_enabled = true;
+    cfg.variable_kick_enabled = true;
+    cfg.curve_shots_enabled = true;
+    cfg.player_stats_enabled = true;
+    let mut s = GameState::with_config(12, 1, cfg);
+    s.set_player_stat_weights(&[
+        StatWeights {
+            cruise: -0.5,
+            sprint: 0.0,
+            kick: 0.0,
+            stamina: 0.0,
+            regen: -0.5,
+            finesse: 1.0,
+        },
+        StatWeights {
+            cruise: 0.5,
+            sprint: 0.0,
+            kick: 0.0,
+            stamina: 0.0,
+            regen: 0.5,
+            finesse: -1.0,
+        },
+    ]);
+    assert!((s.player_attributes[0].max_spin_impulse - 1.00).abs() < 1e-4);
+    assert!((s.player_attributes[0].curve_stamina_cost_mult - 0.70).abs() < 1e-4);
+    assert!((s.player_attributes[1].max_spin_impulse - 0.35).abs() < 1e-4);
+    assert!((s.player_attributes[1].curve_stamina_cost_mult - 1.30).abs() < 1e-4);
+
+    // Player 0 (+1.0 finesse) pays 0.12 + 0.07 = 0.19 stamina and gets 1.00 spin
+    s.phase = GamePhase::Playing;
+    s.players[0].pos = Vec2::new(-22.0, 0.0);
+    s.step(&[
+        PlayerInput::with_curve(PlayerInput::KICK, 100),
+        PlayerInput::default(),
+    ]);
+    assert!((s.stamina[0] - 0.81).abs() < 1e-4, "stamina={}", s.stamina[0]);
+    assert!((s.ball.omega - 1.00 * 0.985).abs() < 1e-3);
+}
+
+#[test]
+fn hxb3_snapshot_roundtrip_preserves_omega_and_curve() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.curve_shots_enabled = true;
+    cfg.stamina_enabled = true;
+    let mut s = GameState::with_config(42, 1, cfg);
+    s.phase = GamePhase::Playing;
+    s.ball.omega = -0.73;
+    s.kick_curve_armed[0] = -85;
+    let bytes = s.to_bytes();
+    assert_eq!(&bytes[0..4], b"HXB3");
+
+    let mut restored = GameState::with_config(42, 1, cfg);
+    restored.load_bytes(&bytes).expect("HXB3 load");
+    assert_eq!(restored.ball.omega, -0.73);
+    assert_eq!(restored.kick_curve_armed[0], -85);
+    assert_eq!(restored.state_hash(), s.state_hash());
 }

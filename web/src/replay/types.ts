@@ -22,6 +22,9 @@ export interface ReplayMetadata {
   scoreLimit: number;
   kickoffJitter?: number;
   staminaKickEnabled?: boolean;
+  staminaEnabled?: boolean;
+  variableKickEnabled?: boolean;
+  curveShotsEnabled?: boolean;
   playerStatsEnabled?: boolean;
   playerStatWeights?: StatWeights[];
   redTeam: string;
@@ -39,5 +42,6 @@ export interface ReplayMetadata {
 export interface ReplayFile {
   metadata: ReplayMetadata;
   inputsB64: string;
+  curvesB64?: string;
   keyframes: ReplayKeyframe[];
 }

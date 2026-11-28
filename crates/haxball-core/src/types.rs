@@ -22,10 +22,14 @@ pub mod collision_flags {
     }
 }
 
-/// 1-byte bitmask representing all possible player actions on a single tick.
-#[repr(transparent)]
+/// Per-player action on a single tick: 1-byte button bitmask + optional signed curve (`-100..=100`).
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PlayerInput(pub u8);
+pub struct PlayerInput {
+    pub buttons: u8,
+    /// Signed curve request in `-100..=100` (only active when `StadiumConfig::curve_shots_enabled` is true).
+    pub kick_curve: i8,
+}
 
 impl PlayerInput {
     pub const NONE: u8 = 0;
@@ -34,9 +38,9 @@ impl PlayerInput {
     pub const LEFT: u8 = 1 << 2;
     pub const RIGHT: u8 = 1 << 3;
     pub const KICK: u8 = 1 << 4;
-    /// Bit 5: Sprint modifier (only active when `StadiumConfig::stamina_kick_enabled` is true).
+    /// Bit 5: Sprint modifier (only active when `StadiumConfig::stamina_enabled` is true).
     pub const SPRINT: u8 = 1 << 5;
-    /// Bits 6..=7: 2-bit kick power tier (only active when `stamina_kick_enabled` is true).
+    /// Bits 6..=7: 2-bit kick power tier (only active when `StadiumConfig::variable_kick_enabled` is true).
     pub const KICK_POWER_SHIFT: u8 = 6;
     pub const KICK_POWER_MASK: u8 = 0b11 << Self::KICK_POWER_SHIFT;
 
@@ -51,12 +55,24 @@ impl PlayerInput {
 
     #[inline]
     pub const fn new(bits: u8) -> Self {
-        Self(bits)
+        Self {
+            buttons: bits,
+            kick_curve: 0,
+        }
+    }
+
+    /// Constructs a `PlayerInput` with button bits and a signed curve request in `-100..=100`.
+    #[inline]
+    pub const fn with_curve(bits: u8, kick_curve: i8) -> Self {
+        Self {
+            buttons: bits,
+            kick_curve,
+        }
     }
 
     #[inline]
     pub const fn has(self, flag: u8) -> bool {
-        (self.0 & flag) != 0
+        (self.buttons & flag) != 0
     }
 
     /// Returns true if the sprint bit (bit 5) is set.
@@ -68,13 +84,27 @@ impl PlayerInput {
     /// Returns the 2-bit kick power tier (`0..=3`: Standard, Soft, Medium, Power).
     #[inline]
     pub const fn kick_power_tier(self) -> u8 {
-        (self.0 & Self::KICK_POWER_MASK) >> Self::KICK_POWER_SHIFT
+        (self.buttons & Self::KICK_POWER_MASK) >> Self::KICK_POWER_SHIFT
     }
 
     /// Constructs a `PlayerInput` with explicit kick power tier (`0..=3`) applied to base bits.
     #[inline]
     pub const fn with_kick_power(base_bits: u8, tier: u8) -> Self {
-        Self((base_bits & !Self::KICK_POWER_MASK) | ((tier & 0b11) << Self::KICK_POWER_SHIFT))
+        Self {
+            buttons: (base_bits & !Self::KICK_POWER_MASK)
+                | ((tier & 0b11) << Self::KICK_POWER_SHIFT),
+            kick_curve: 0,
+        }
+    }
+
+    /// Constructs a `PlayerInput` with explicit kick power tier (`0..=3`) and signed curve (`-100..=100`).
+    #[inline]
+    pub const fn with_kick_power_and_curve(base_bits: u8, tier: u8, kick_curve: i8) -> Self {
+        Self {
+            buttons: (base_bits & !Self::KICK_POWER_MASK)
+                | ((tier & 0b11) << Self::KICK_POWER_SHIFT),
+            kick_curve,
+        }
     }
 
     /// Computes normalized movement direction vector (Y-down screen coordinates: UP is -Y).
@@ -116,6 +146,8 @@ pub struct Disk {
     pub b_coef: f32,
     pub c_group: u32,
     pub c_mask: u32,
+    /// Angular velocity in `[-1.0, +1.0]` (used by the ball when `curve_shots_enabled` is true).
+    pub omega: f32,
 }
 
 impl Default for Disk {
@@ -129,6 +161,7 @@ impl Default for Disk {
             b_coef: 0.5,
             c_group: 0,
             c_mask: 0,
+            omega: 0.0,
         }
     }
 }
@@ -258,12 +291,52 @@ pub struct EntityObservation {
     pub vx: f32,
     pub vy: f32,
     pub radius: f32,
+    /// Angular velocity in `[-1.0, +1.0]` (`0.0` when `curve_shots_enabled` is false).
+    pub omega: f32,
 }
 
-/// Normalized zero-sum player stat weights in `[-1.0, +1.0]^5`.
+/// Which mechanic flags are active when projecting zero-sum `StatWeights`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveStatFeatures {
+    pub stamina_enabled: bool,
+    pub variable_kick_enabled: bool,
+    pub curve_shots_enabled: bool,
+}
+
+impl ActiveStatFeatures {
+    /// Legacy `v4` feature set (`stamina` + `variable_kick`, no `curve_shots`).
+    pub const fn legacy_v4() -> Self {
+        Self {
+            stamina_enabled: true,
+            variable_kick_enabled: true,
+            curve_shots_enabled: false,
+        }
+    }
+
+    /// Returns `true` if at least one tunable mechanic besides base `cruise` is active.
+    #[inline]
+    pub const fn has_tradeoff_dimension(self) -> bool {
+        self.stamina_enabled || self.variable_kick_enabled || self.curve_shots_enabled
+    }
+
+    /// Boolean mask of which of the 6 weights `[cruise, sprint, kick, stamina, regen, finesse]` are active.
+    #[inline]
+    pub const fn mask(self) -> [bool; 6] {
+        [
+            true,                       // cruise (always active)
+            self.stamina_enabled,       // sprint
+            self.variable_kick_enabled, // kick
+            self.stamina_enabled,       // stamina
+            self.stamina_enabled,       // regen
+            self.curve_shots_enabled,   // finesse
+        ]
+    }
+}
+
+/// Normalized zero-sum player stat weights in `[-1.0, +1.0]^6`.
 ///
-/// Positive weights buff an attribute above baseline; negative weights trade off
-/// an equal amount elsewhere so `cruise + sprint + kick + stamina + regen == 0.0`.
+/// Only dimensions enabled by the active mechanic flags participate in the zero-sum
+/// hyperplane (`sum(active_weights) == 0.0`); inactive dimensions are forced to `0.0`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StatWeights {
@@ -272,12 +345,13 @@ pub struct StatWeights {
     pub kick: f32,
     pub stamina: f32,
     pub regen: f32,
+    pub finesse: f32,
 }
 
 /// Validated per-player physical attributes derived from `StatWeights`.
 ///
 /// Scaled proportionally to the engine's `0.0..=1.0` stamina model so `0.0` weights
-/// match baseline `--stamina-kick` (`tournament_v3`) physics bit-for-bit.
+/// match baseline physics bit-for-bit.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerAttributes {
@@ -286,6 +360,10 @@ pub struct PlayerAttributes {
     pub max_kick_strength: f32,
     pub max_stamina: f32,
     pub stamina_regen_max: f32,
+    /// Peak angular velocity impulse imparted at `|kick_curve| = 100` (`0.35..=1.00`, base `0.65`).
+    pub max_spin_impulse: f32,
+    /// Stamina cost multiplier for curve shots when `stamina_enabled` is true (`0.70..=1.30`, base `1.00`).
+    pub curve_stamina_cost_mult: f32,
 }
 
 impl Default for PlayerAttributes {
@@ -296,6 +374,8 @@ impl Default for PlayerAttributes {
             max_kick_strength: 5.0,
             max_stamina: 1.0,
             stamina_regen_max: 0.0055,
+            max_spin_impulse: 0.65,
+            curve_stamina_cost_mult: 1.0,
         }
     }
 }
@@ -305,52 +385,53 @@ impl StatWeights {
     pub const MAX_COMPOUND_SPRINT_ACCEL: f32 = 0.195;
 
     /// Deterministically sanitizes non-finite values, clamps to `[-1.0, 1.0]`, and
-    /// projects onto the zero-sum hyperplane (`sum == 0.0` within `1e-4`).
+    /// projects onto the legacy 5-stat zero-sum hyperplane (`v4` compatibility).
     pub fn normalized(self) -> Self {
+        self.normalized_for_features(ActiveStatFeatures::legacy_v4())
+    }
+
+    /// Deterministically sanitizes non-finite values, zeros inactive dimensions, clamps active
+    /// dimensions to `[-1.0, 1.0]`, and projects active weights onto `sum == 0.0` within `1e-4`.
+    pub fn normalized_for_features(self, features: ActiveStatFeatures) -> Self {
+        if !features.has_tradeoff_dimension() {
+            return Self::default();
+        }
+        let active = features.mask();
+        let sanitize = |v: f32, is_active: bool| -> f32 {
+            if is_active && v.is_finite() {
+                v.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        };
         let mut w = [
-            if self.cruise.is_finite() {
-                self.cruise.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            },
-            if self.sprint.is_finite() {
-                self.sprint.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            },
-            if self.kick.is_finite() {
-                self.kick.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            },
-            if self.stamina.is_finite() {
-                self.stamina.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            },
-            if self.regen.is_finite() {
-                self.regen.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            },
+            sanitize(self.cruise, active[0]),
+            sanitize(self.sprint, active[1]),
+            sanitize(self.kick, active[2]),
+            sanitize(self.stamina, active[3]),
+            sanitize(self.regen, active[4]),
+            sanitize(self.finesse, active[5]),
         ];
 
-        // Exact water-filling projection onto {w in [-1, 1]^5 : sum(w) == 0}.
-        for _ in 0..5 {
+        // Exact water-filling projection onto {w_active in [-1, 1]^k : sum(w_active) == 0}.
+        for _ in 0..6 {
             let sum: f32 = w.iter().sum();
             if sum.abs() <= 1e-4 {
                 break;
             }
             let active_count = w
                 .iter()
-                .filter(|&&v| (sum > 0.0 && v > -1.0) || (sum < 0.0 && v < 1.0))
+                .enumerate()
+                .filter(|&(idx, &v)| {
+                    active[idx] && ((sum > 0.0 && v > -1.0) || (sum < 0.0 && v < 1.0))
+                })
                 .count();
             if active_count == 0 {
                 break;
             }
             let delta = sum / (active_count as f32);
-            for val in &mut w {
-                if (sum > 0.0 && *val > -1.0) || (sum < 0.0 && *val < 1.0) {
+            for (idx, val) in w.iter_mut().enumerate() {
+                if active[idx] && ((sum > 0.0 && *val > -1.0) || (sum < 0.0 && *val < 1.0)) {
                     *val = (*val - delta).clamp(-1.0, 1.0);
                 }
             }
@@ -362,13 +443,23 @@ impl StatWeights {
             kick: w[2],
             stamina: w[3],
             regen: w[4],
+            finesse: w[5],
         }
     }
 
-    /// Maps normalized zero-sum weights piecewise-linearly to validated `PlayerAttributes`,
-    /// enforcing the compound sprint velocity safety clamp (`cruise_accel * sprint_mult <= 0.195`).
+    /// Maps normalized zero-sum weights piecewise-linearly to validated `PlayerAttributes`
+    /// using the legacy `v4` 5-stat feature set.
     pub fn to_validated_attributes(self) -> PlayerAttributes {
-        let n = self.normalized();
+        self.to_validated_attributes_for_features(ActiveStatFeatures::legacy_v4())
+    }
+
+    /// Maps normalized zero-sum weights piecewise-linearly to validated `PlayerAttributes`
+    /// for the active mechanic feature set, enforcing the compound sprint velocity safety clamp.
+    pub fn to_validated_attributes_for_features(
+        self,
+        features: ActiveStatFeatures,
+    ) -> PlayerAttributes {
+        let n = self.normalized_for_features(features);
         let map_piecewise = |weight: f32, min: f32, base: f32, max: f32| -> f32 {
             if weight >= 0.0 {
                 base + weight * (max - base)
@@ -378,18 +469,51 @@ impl StatWeights {
         };
 
         let cruise_accel = map_piecewise(n.cruise, 0.080, 0.100, 0.125);
-        let mut sprint_mult = map_piecewise(n.sprint, 1.20, 1.35, 1.60);
+        let mut sprint_mult = if features.stamina_enabled {
+            map_piecewise(n.sprint, 1.20, 1.35, 1.60)
+        } else {
+            1.35
+        };
 
         if cruise_accel * sprint_mult > Self::MAX_COMPOUND_SPRINT_ACCEL {
             sprint_mult = (Self::MAX_COMPOUND_SPRINT_ACCEL / cruise_accel).max(1.20);
         }
 
+        let max_kick_strength = if features.variable_kick_enabled {
+            map_piecewise(n.kick, 4.0, 5.0, 7.2)
+        } else {
+            5.0
+        };
+        let max_stamina = if features.stamina_enabled {
+            map_piecewise(n.stamina, 0.80, 1.00, 1.25)
+        } else {
+            1.0
+        };
+        let stamina_regen_max = if features.stamina_enabled {
+            map_piecewise(n.regen, 0.0040, 0.0055, 0.0085)
+        } else {
+            0.0055
+        };
+        let max_spin_impulse = if features.curve_shots_enabled {
+            map_piecewise(n.finesse, 0.35, 0.65, 1.00)
+        } else {
+            0.65
+        };
+        let curve_stamina_cost_mult = if features.curve_shots_enabled && features.stamina_enabled {
+            // Higher finesse lowers stamina surcharge (`+1.0 -> 0.70x`, `0.0 -> 1.00x`, `-1.0 -> 1.30x`).
+            map_piecewise(-n.finesse, 0.70, 1.00, 1.30)
+        } else {
+            1.0
+        };
+
         PlayerAttributes {
             cruise_accel,
             sprint_mult,
-            max_kick_strength: map_piecewise(n.kick, 4.0, 5.0, 7.2),
-            max_stamina: map_piecewise(n.stamina, 0.80, 1.00, 1.25),
-            stamina_regen_max: map_piecewise(n.regen, 0.0040, 0.0055, 0.0085),
+            max_kick_strength,
+            max_stamina,
+            stamina_regen_max,
+            max_spin_impulse,
+            curve_stamina_cost_mult,
         }
     }
 }

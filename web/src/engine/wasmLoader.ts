@@ -52,8 +52,16 @@ export class HaxBallEngine {
     this.inner.step(inputs);
   }
 
+  stepWithCurves(inputs: Uint8Array, curves: Int8Array): void {
+    this.inner.step_with_curves(inputs, curves);
+  }
+
   stepMany(flatInputs: Uint8Array, ticks: number): void {
     this.inner.step_many(flatInputs, ticks);
+  }
+
+  stepManyWithCurves(flatInputs: Uint8Array, flatCurves: Int8Array, ticks: number): void {
+    this.inner.step_many_with_curves(flatInputs, flatCurves, ticks);
   }
 
   getSnapshot(): GameStateSnapshot {

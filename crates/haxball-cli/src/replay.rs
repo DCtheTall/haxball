@@ -37,6 +37,18 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn default_max_spin_impulse() -> f32 {
+    PlayerAttributes::default().max_spin_impulse
+}
+
+fn default_curve_stamina_cost_mult() -> f32 {
+    PlayerAttributes::default().curve_stamina_cost_mult
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayStatWeights {
@@ -50,6 +62,8 @@ pub struct ReplayStatWeights {
     pub stamina: f32,
     #[serde(default)]
     pub regen: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub finesse: f32,
 }
 
 impl From<StatWeights> for ReplayStatWeights {
@@ -60,6 +74,7 @@ impl From<StatWeights> for ReplayStatWeights {
             kick: w.kick,
             stamina: w.stamina,
             regen: w.regen,
+            finesse: w.finesse,
         }
     }
 }
@@ -72,6 +87,7 @@ impl From<ReplayStatWeights> for StatWeights {
             kick: w.kick,
             stamina: w.stamina,
             regen: w.regen,
+            finesse: w.finesse,
         }
     }
 }
@@ -84,6 +100,10 @@ pub struct ReplayPlayerAttributes {
     pub max_kick_strength: f32,
     pub max_stamina: f32,
     pub stamina_regen_max: f32,
+    #[serde(default = "default_max_spin_impulse")]
+    pub max_spin_impulse: f32,
+    #[serde(default = "default_curve_stamina_cost_mult")]
+    pub curve_stamina_cost_mult: f32,
 }
 
 impl From<PlayerAttributes> for ReplayPlayerAttributes {
@@ -94,6 +114,8 @@ impl From<PlayerAttributes> for ReplayPlayerAttributes {
             max_kick_strength: a.max_kick_strength,
             max_stamina: a.max_stamina,
             stamina_regen_max: a.stamina_regen_max,
+            max_spin_impulse: a.max_spin_impulse,
+            curve_stamina_cost_mult: a.curve_stamina_cost_mult,
         }
     }
 }
@@ -106,6 +128,8 @@ impl From<ReplayPlayerAttributes> for PlayerAttributes {
             max_kick_strength: a.max_kick_strength,
             max_stamina: a.max_stamina,
             stamina_regen_max: a.stamina_regen_max,
+            max_spin_impulse: a.max_spin_impulse,
+            curve_stamina_cost_mult: a.curve_stamina_cost_mult,
         }
     }
 }
@@ -124,6 +148,12 @@ pub struct ReplayMetadata {
     #[serde(default)]
     pub stamina_kick_enabled: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub stamina_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub variable_kick_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub curve_shots_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub player_stats_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player_stat_weights: Option<Vec<ReplayStatWeights>>,
@@ -139,12 +169,27 @@ pub struct ReplayMetadata {
     pub blue_faults: u32,
 }
 
+impl ReplayMetadata {
+    /// Applies recorded feature flags to `cfg` and reconciles legacy `stamina_kick_enabled`.
+    pub fn apply_feature_flags(&self, cfg: &mut StadiumConfig) {
+        cfg.stamina_kick_enabled = self.stamina_kick_enabled;
+        cfg.stamina_enabled = self.stamina_enabled;
+        cfg.variable_kick_enabled = self.variable_kick_enabled;
+        cfg.curve_shots_enabled = self.curve_shots_enabled;
+        cfg.player_stats_enabled = self.player_stats_enabled;
+        cfg.sync_feature_flags();
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayFile {
     pub metadata: ReplayMetadata,
-    /// Base64-encoded flat `PlayerInput` stream of length `total_ticks * (team_size * 2)`.
+    /// Base64-encoded flat `PlayerInput.buttons` stream of length `total_ticks * (team_size * 2)`.
     pub inputs_b64: String,
+    /// Optional base64-encoded flat signed `i8` (`-100..=100`) curve stream (present when `curve_shots_enabled` is true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curves_b64: Option<String>,
     /// Periodic state keyframes for instant timeline scrubbing in Replay Theater.
     pub keyframes: Vec<ReplayKeyframe>,
 }
@@ -284,6 +329,9 @@ pub struct MatchOptions {
     pub score_limit: Option<u8>,
     pub kickoff_jitter: f32,
     pub stamina_kick_enabled: bool,
+    pub stamina_enabled: bool,
+    pub variable_kick_enabled: bool,
+    pub curve_shots_enabled: bool,
     pub player_stats_enabled: bool,
     pub keyframe_interval: u32,
     pub record_replay: bool,
@@ -299,6 +347,9 @@ impl Default for MatchOptions {
             score_limit: None,
             kickoff_jitter: 0.0,
             stamina_kick_enabled: false,
+            stamina_enabled: false,
+            variable_kick_enabled: false,
+            curve_shots_enabled: false,
             player_stats_enabled: false,
             keyframe_interval: DEFAULT_KEYFRAME_INTERVAL,
             record_replay: true,
@@ -321,8 +372,12 @@ pub fn run_match_with_telemetry(
         cfg.score_limit = score_limit;
     }
     cfg.kickoff_jitter = sanitize_jitter(opts.kickoff_jitter);
+    cfg.stamina_kick_enabled = opts.stamina_kick_enabled;
+    cfg.stamina_enabled = opts.stamina_enabled;
+    cfg.variable_kick_enabled = opts.variable_kick_enabled;
+    cfg.curve_shots_enabled = opts.curve_shots_enabled;
     cfg.player_stats_enabled = opts.player_stats_enabled;
-    cfg.stamina_kick_enabled = opts.stamina_kick_enabled || opts.player_stats_enabled;
+    cfg.sync_feature_flags();
 
     let mut state = GameState::with_config(opts.seed, opts.team_size, cfg);
     let team_size = state.team_size;
@@ -344,6 +399,11 @@ pub fn run_match_with_telemetry(
         10800
     };
     let mut raw_inputs = if opts.record_replay {
+        Vec::with_capacity(expected_ticks * active_players)
+    } else {
+        Vec::new()
+    };
+    let mut raw_curves = if opts.record_replay && cfg.curve_shots_enabled {
         Vec::with_capacity(expected_ticks * active_players)
     } else {
         Vec::new()
@@ -399,7 +459,10 @@ pub fn run_match_with_telemetry(
 
         if opts.record_replay {
             for inp in tick_inputs.iter().take(active_players) {
-                raw_inputs.push(inp.0);
+                raw_inputs.push(inp.buttons);
+                if cfg.curve_shots_enabled {
+                    raw_curves.push(inp.kick_curve as u8);
+                }
             }
         }
 
@@ -465,6 +528,9 @@ pub fn run_match_with_telemetry(
                 score_limit: cfg.score_limit,
                 kickoff_jitter: cfg.kickoff_jitter,
                 stamina_kick_enabled: cfg.stamina_kick_enabled,
+                stamina_enabled: cfg.stamina_enabled,
+                variable_kick_enabled: cfg.variable_kick_enabled,
+                curve_shots_enabled: cfg.curve_shots_enabled,
                 player_stats_enabled: cfg.player_stats_enabled,
                 player_stat_weights: if cfg.player_stats_enabled {
                     Some(
@@ -489,6 +555,11 @@ pub fn run_match_with_telemetry(
                 blue_faults,
             },
             inputs_b64: BASE64.encode(&raw_inputs),
+            curves_b64: if cfg.curve_shots_enabled {
+                Some(BASE64.encode(&raw_curves))
+            } else {
+                None
+            },
             keyframes,
         })
     } else {
@@ -543,13 +614,27 @@ pub fn verify_replay(replay: &ReplayFile) -> Result<String, String> {
         ));
     }
 
+    let raw_curves = if let Some(ref b64) = replay.curves_b64 {
+        let decoded = BASE64
+            .decode(b64)
+            .map_err(|e| format!("failed to decode curves_b64: {e}"))?;
+        if decoded.len() != expected_len {
+            return Err(format!(
+                "curves length mismatch: got {}, expected {}",
+                decoded.len(),
+                expected_len
+            ));
+        }
+        Some(decoded)
+    } else {
+        None
+    };
+
     let mut cfg = StadiumConfig::from_preset(&replay.metadata.stadium_preset);
     cfg.match_duration_ticks = replay.metadata.match_duration_ticks;
     cfg.score_limit = replay.metadata.score_limit;
     cfg.kickoff_jitter = sanitize_jitter(replay.metadata.kickoff_jitter);
-    cfg.player_stats_enabled = replay.metadata.player_stats_enabled;
-    cfg.stamina_kick_enabled =
-        replay.metadata.stamina_kick_enabled || replay.metadata.player_stats_enabled;
+    replay.metadata.apply_feature_flags(&mut cfg);
 
     let mut state = GameState::with_config(replay.metadata.seed, replay.metadata.team_size, cfg);
     if cfg.player_stats_enabled {
@@ -563,7 +648,11 @@ pub fn verify_replay(replay: &ReplayFile) -> Result<String, String> {
     for t in 0..(replay.metadata.total_ticks as usize) {
         let base = t * stride;
         for i in 0..stride {
-            tick_inputs[i] = PlayerInput::new(raw_inputs[base + i]);
+            let curve = raw_curves
+                .as_ref()
+                .map(|c| c[base + i] as i8)
+                .unwrap_or(0);
+            tick_inputs[i] = PlayerInput::with_curve(raw_inputs[base + i], curve);
         }
         state.step(&tick_inputs[..stride]);
     }

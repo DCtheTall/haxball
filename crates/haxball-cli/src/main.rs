@@ -82,10 +82,19 @@ enum Commands {
         /// Optional deterministic kickoff jitter in world units (0..=40).
         #[arg(long, default_value_t = 0.0)]
         jitter: f32,
-        /// Enable per-player stamina (sprint/fatigue) and 4-tier variable kick power.
+        /// Legacy shorthand enabling both `--stamina` and `--variable-kick`.
         #[arg(long, default_value_t = false)]
         stamina_kick: bool,
-        /// Enable zero-sum per-player stat customization (automatically enables `--stamina-kick`).
+        /// Enable per-player stamina (sprint, fatigue, active-rest recovery, stamina costs).
+        #[arg(long, default_value_t = false)]
+        stamina: bool,
+        /// Enable 4-tier variable kick power (Standard/Soft/Medium/Power).
+        #[arg(long, default_value_t = false)]
+        variable_kick: bool,
+        /// Enable 2D Magnus curve shots and damped ball angular momentum.
+        #[arg(long, default_value_t = false)]
+        curve_shots: bool,
+        /// Enable zero-sum per-player stat customization (activates stats for enabled mechanics; defaults to stamina+variable-kick if passed alone).
         #[arg(long, default_value_t = false)]
         player_stats: bool,
         /// Output path for `.replay.json`.
@@ -115,10 +124,19 @@ enum Commands {
         /// Optional deterministic kickoff jitter in world units (0..=40).
         #[arg(long, default_value_t = 0.0)]
         jitter: f32,
-        /// Enable per-player stamina (sprint/fatigue) and 4-tier variable kick power.
+        /// Legacy shorthand enabling both `--stamina` and `--variable-kick`.
         #[arg(long, default_value_t = false)]
         stamina_kick: bool,
-        /// Enable zero-sum per-player stat customization (automatically enables `--stamina-kick`).
+        /// Enable per-player stamina (sprint, fatigue, active-rest recovery, stamina costs).
+        #[arg(long, default_value_t = false)]
+        stamina: bool,
+        /// Enable 4-tier variable kick power (Standard/Soft/Medium/Power).
+        #[arg(long, default_value_t = false)]
+        variable_kick: bool,
+        /// Enable 2D Magnus curve shots and damped ball angular momentum.
+        #[arg(long, default_value_t = false)]
+        curve_shots: bool,
+        /// Enable zero-sum per-player stat customization (activates stats for enabled mechanics; defaults to stamina+variable-kick if passed alone).
         #[arg(long, default_value_t = false)]
         player_stats: bool,
         /// Directory to save `.replay.json` files (optional).
@@ -190,10 +208,19 @@ enum Commands {
         /// Optional deterministic kickoff jitter in world units (0..=40).
         #[arg(long, default_value_t = 0.0)]
         jitter: f32,
-        /// Enable per-player stamina (sprint/fatigue) and 4-tier variable kick power.
+        /// Legacy shorthand enabling both `--stamina` and `--variable-kick`.
         #[arg(long, default_value_t = false)]
         stamina_kick: bool,
-        /// Enable zero-sum per-player stat customization (automatically enables `--stamina-kick`).
+        /// Enable per-player stamina (sprint, fatigue, active-rest recovery, stamina costs).
+        #[arg(long, default_value_t = false)]
+        stamina: bool,
+        /// Enable 4-tier variable kick power (Standard/Soft/Medium/Power).
+        #[arg(long, default_value_t = false)]
+        variable_kick: bool,
+        /// Enable 2D Magnus curve shots and damped ball angular momentum.
+        #[arg(long, default_value_t = false)]
+        curve_shots: bool,
+        /// Enable zero-sum per-player stat customization (activates stats for enabled mechanics; defaults to stamina+variable-kick if passed alone).
         #[arg(long, default_value_t = false)]
         player_stats: bool,
         /// Disable blind scouting so bots can see opponent player attributes (default: blind scouting).
@@ -263,6 +290,9 @@ fn main() -> Result<(), String> {
             score_limit,
             jitter,
             stamina_kick,
+            stamina,
+            variable_kick,
+            curve_shots,
             player_stats,
             out,
         } => {
@@ -278,7 +308,10 @@ fn main() -> Result<(), String> {
                 max_ticks,
                 score_limit,
                 kickoff_jitter,
-                stamina_kick_enabled: stamina_kick || player_stats,
+                stamina_kick_enabled: stamina_kick,
+                stamina_enabled: stamina,
+                variable_kick_enabled: variable_kick,
+                curve_shots_enabled: curve_shots,
                 player_stats_enabled: player_stats,
                 ..MatchOptions::default()
             };
@@ -318,6 +351,9 @@ fn main() -> Result<(), String> {
             score_limit,
             jitter,
             stamina_kick,
+            stamina,
+            variable_kick,
+            curve_shots,
             player_stats,
             out_dir,
             save_replays,
@@ -366,7 +402,10 @@ fn main() -> Result<(), String> {
                         max_ticks,
                         score_limit,
                         kickoff_jitter,
-                        stamina_kick_enabled: stamina_kick || player_stats,
+                        stamina_kick_enabled: stamina_kick,
+                        stamina_enabled: stamina,
+                        variable_kick_enabled: variable_kick,
+                        curve_shots_enabled: curve_shots,
                         player_stats_enabled: player_stats,
                         record_replay: record_replays,
                         ..MatchOptions::default()
@@ -557,6 +596,9 @@ fn main() -> Result<(), String> {
             score_limit,
             jitter,
             stamina_kick,
+            stamina,
+            variable_kick,
+            curve_shots,
             player_stats,
             open_stats,
             timeout_ms,
@@ -590,7 +632,10 @@ fn main() -> Result<(), String> {
                 max_ticks,
                 score_limit,
                 kickoff_jitter,
-                stamina_kick_enabled: stamina_kick || player_stats,
+                stamina_kick_enabled: stamina_kick,
+                stamina_enabled: stamina,
+                variable_kick_enabled: variable_kick,
+                curve_shots_enabled: curve_shots,
                 player_stats_enabled: player_stats,
                 fog_of_stats: !open_stats,
                 keyframe_interval: crate::replay::DEFAULT_KEYFRAME_INTERVAL,
@@ -812,8 +857,10 @@ mod tests {
             &mut pixmap,
             &obs,
             state.config.goalpost_radius,
-            state.config.stamina_kick_enabled,
+            state.config.stamina_enabled,
+            state.config.variable_kick_enabled,
             &trail,
+            0.0,
         );
         // Verify alpha channel is opaque across frame
         assert_eq!(pixmap.data().len(), 640 * 360 * 4);
@@ -991,6 +1038,9 @@ mod tests {
             score_limit: Some(3),
             kickoff_jitter: 8.0,
             stamina_kick_enabled: false,
+            stamina_enabled: false,
+            variable_kick_enabled: false,
+            curve_shots_enabled: false,
             player_stats_enabled: false,
             fog_of_stats: true,
             keyframe_interval: 60,
@@ -1028,6 +1078,9 @@ mod tests {
             score_limit: Some(3),
             kickoff_jitter: 0.0,
             stamina_kick_enabled: false,
+            stamina_enabled: false,
+            variable_kick_enabled: false,
+            curve_shots_enabled: false,
             player_stats_enabled: false,
             fog_of_stats: true,
             keyframe_interval: 20,
@@ -1078,6 +1131,9 @@ mod tests {
             score_limit: Some(3),
             kickoff_jitter: 0.0,
             stamina_kick_enabled: true,
+            stamina_enabled: false,
+            variable_kick_enabled: false,
+            curve_shots_enabled: false,
             player_stats_enabled: false,
             fog_of_stats: true,
             keyframe_interval: 60,
@@ -1139,7 +1195,10 @@ for line in sys.stdin:
             max_ticks: Some(90),
             score_limit: Some(3),
             kickoff_jitter: 0.0,
-            stamina_kick_enabled: false, // automatically enabled by player_stats_enabled
+            stamina_kick_enabled: false, // automatically enabled by player_stats_enabled when passed alone
+            stamina_enabled: false,
+            variable_kick_enabled: false,
+            curve_shots_enabled: false,
             player_stats_enabled: true,
             fog_of_stats: true,
             keyframe_interval: 30,
@@ -1166,6 +1225,75 @@ for line in sys.stdin:
         // Legacy Blue bot omitted `roster` -> defaulted to 0.0 weights
         assert_eq!(weights[2].kick, 0.0);
         assert_eq!(weights[3].cruise, 0.0);
+        verify_replay(replay).unwrap();
+    }
+
+    #[test]
+    fn curve_shots_ipc_finesse_and_verify_roundtrip() {
+        let curve_bot = r#"python3 -c "
+import json, sys
+team = 0
+for line in sys.stdin:
+    m = json.loads(line)
+    t = m['type']
+    if t == 'init':
+        team = m['team']
+        assert m.get('curveShotsEnabled') is True
+        assert m.get('playerStatsEnabled') is True
+        assert m.get('staminaEnabled') is False
+        roster = [
+            {'cruise': -0.8, 'finesse': 0.8},
+        ]
+        print(json.dumps({'type': 'ready', 'teamName': 'CurveOnlyFC', 'roster': roster}), flush=True)
+    elif t == 'step_batch':
+        actions = []
+        for st in m['states']:
+            assert 'ballOmega' in st
+            actions.append({'matchId': st['matchId'], 'inputs': [8 | 16], 'curves': [100]})
+        print(json.dumps({'type': 'act_batch', 'batchSeq': m['batchSeq'], 'actions': actions}), flush=True)
+    elif t == 'shutdown':
+        break
+""#;
+        let legacy_script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bots/python/chaser_bot.py");
+        let legacy_cmd = format!("python3 \"{}\"", legacy_script.display());
+
+        let ipc_opts = BatchedIpcOptions {
+            seeds: vec![88],
+            batch_size: 1,
+            team_size: 1,
+            preset: "classic".to_string(),
+            max_ticks: Some(120),
+            score_limit: Some(3),
+            kickoff_jitter: 0.0,
+            stamina_kick_enabled: false,
+            stamina_enabled: false,
+            variable_kick_enabled: false,
+            curve_shots_enabled: true,
+            player_stats_enabled: true,
+            fog_of_stats: true,
+            keyframe_interval: 30,
+            record_replays: true,
+            tick_timeout_ms: 500,
+            init_timeout_ms: 5000,
+        };
+
+        let (red_name, blue_name, outcomes) =
+            run_batched_ipc_matches(curve_bot, &legacy_cmd, &ipc_opts).unwrap();
+        assert_eq!(red_name, "CurveOnlyFC");
+        assert_eq!(blue_name, "PythonChaserBot");
+        assert_eq!(outcomes[0].telemetry.red_faults, 0);
+        assert_eq!(outcomes[0].telemetry.blue_faults, 0);
+
+        let replay = outcomes[0].replay.as_ref().unwrap();
+        assert!(replay.metadata.curve_shots_enabled);
+        assert!(!replay.metadata.stamina_enabled);
+        assert!(!replay.metadata.variable_kick_enabled);
+        assert!(replay.metadata.player_stats_enabled);
+        assert!(replay.curves_b64.is_some());
+        let weights = replay.metadata.player_stat_weights.as_ref().unwrap();
+        assert!((weights[0].finesse - 0.8).abs() < 1e-5);
+        assert!((weights[0].cruise + 0.8).abs() < 1e-5);
         verify_replay(replay).unwrap();
     }
 }

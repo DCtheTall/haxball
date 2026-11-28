@@ -1,7 +1,7 @@
 //! Stadium configuration, HaxBall presets (`Classic` & `Big`), and static geometry construction.
 
 use crate::math::Vec2;
-use crate::types::{collision_flags, ArcGeometry, Disk, Plane, Segment};
+use crate::types::{collision_flags, ActiveStatFeatures, ArcGeometry, Disk, Plane, Segment};
 
 /// Tunable physics and pitch parameters for a HaxBall stadium.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,9 +49,13 @@ pub struct StadiumConfig {
     /// Optional deterministic seed-driven spawn jitter (world units; `0.0` = exact symmetric kickoff).
     pub kickoff_jitter: f32,
 
-    // Stamina & variable kick power (opt-in via `stamina_kick_enabled`)
-    /// Feature flag enabling per-player stamina (sprint/fatigue/recovery) and 4-tier variable kick power.
+    // Stamina & variable kick power (decoupled flags; legacy `stamina_kick_enabled` enables both)
+    /// Legacy combined flag enabling both stamina and 4-tier variable kick power (`v3`/`v4` compat).
     pub stamina_kick_enabled: bool,
+    /// Independent feature flag enabling per-player stamina (sprint, fatigue, active-rest recovery, stamina costs).
+    pub stamina_enabled: bool,
+    /// Independent feature flag enabling 4-tier variable kick power (`Standard`/`Soft`/`Medium`/`Power`).
+    pub variable_kick_enabled: bool,
     /// Acceleration multiplier while sprinting (with sufficient stamina).
     pub sprint_accel_mult: f32,
     /// Stamina drained per tick while sprinting (`dir != 0` and `SPRINT` bit set).
@@ -73,7 +77,25 @@ pub struct StadiumConfig {
     /// Stamina cost deducted on ball kick contact indexed by 2-bit tier: `[Standard, Soft, Medium, Power]`.
     pub kick_stamina_costs: [f32; 4],
 
-    // Zero-sum player stat customization (opt-in via `player_stats_enabled`; implies `stamina_kick_enabled`)
+    // Curve shots & damped ball angular momentum (independent opt-in via `curve_shots_enabled`)
+    /// Independent feature flag enabling 2D Magnus curve shots and damped ball angular velocity (`omega`).
+    pub curve_shots_enabled: bool,
+    /// Lateral Magnus acceleration coefficient (`v_next = v + magnus_coef * omega * (-vy, vx)`).
+    pub magnus_coef: f32,
+    /// Per-tick angular velocity air damping (`omega_next = omega * spin_damping`).
+    pub spin_damping: f32,
+    /// Fraction of existing ball spin carried over on subsequent player kick contact (`0.25` = 75% damping).
+    pub kick_spin_carryover: f32,
+    /// Fraction of ball spin retained on static wall/goalpost bounce (`0.50`).
+    pub wall_spin_retention: f32,
+    /// Tangential rebound impulse multiplier on wall/goalpost bounce (`0.08 * omega * speed`).
+    pub wall_english_coef: f32,
+    /// Base stamina surcharge for a full `|kick_curve| = 100` curve shot when `stamina_enabled` is true (`0.10`).
+    pub max_curve_stamina_cost: f32,
+    /// Baseline peak spin impulse at `|kick_curve| = 100` when `player_stats_enabled` is false (`0.65`).
+    pub base_max_spin_impulse: f32,
+
+    // Zero-sum player stat customization (independent opt-in; activates stats for enabled mechanics)
     /// Feature flag enabling pre-match zero-sum per-player stat customization.
     pub player_stats_enabled: bool,
     /// When true (default), bots only see their own controlled players' custom attributes.
@@ -116,6 +138,8 @@ impl StadiumConfig {
             kickoff_jitter: 0.0,
 
             stamina_kick_enabled: false,
+            stamina_enabled: false,
+            variable_kick_enabled: false,
             sprint_accel_mult: 1.35,
             sprint_drain_per_tick: 0.0045,
             move_stamina_delta_per_tick: 0.0010,
@@ -126,6 +150,15 @@ impl StadiumConfig {
             goal_stamina_recovery: 0.40,
             kick_power_mults: [1.0, 0.40, 0.70, 1.30],
             kick_stamina_costs: [0.12, 0.04, 0.08, 0.22],
+
+            curve_shots_enabled: false,
+            magnus_coef: 0.015,
+            spin_damping: 0.985,
+            kick_spin_carryover: 0.25,
+            wall_spin_retention: 0.50,
+            wall_english_coef: 0.08,
+            max_curve_stamina_cost: 0.10,
+            base_max_spin_impulse: 0.65,
 
             player_stats_enabled: false,
             fog_of_stats: true,
@@ -170,6 +203,36 @@ impl StadiumConfig {
             _ => Self::classic(),
         }
     }
+
+    /// Reconciles legacy `stamina_kick_enabled` and `player_stats_enabled` with the decoupled
+    /// `stamina_enabled`, `variable_kick_enabled`, and `curve_shots_enabled` flags.
+    pub fn sync_feature_flags(&mut self) {
+        if self.stamina_kick_enabled {
+            self.stamina_enabled = true;
+            self.variable_kick_enabled = true;
+        }
+        // Legacy `v4` compatibility: enabling `player_stats_enabled` alone without any
+        // mechanic flag defaults to enabling stamina + variable kick (matching `v4`).
+        if self.player_stats_enabled
+            && !self.stamina_enabled
+            && !self.variable_kick_enabled
+            && !self.curve_shots_enabled
+        {
+            self.stamina_enabled = true;
+            self.variable_kick_enabled = true;
+        }
+        self.stamina_kick_enabled = self.stamina_enabled && self.variable_kick_enabled;
+    }
+
+    /// Returns the active zero-sum stat dimensions corresponding to the enabled mechanics.
+    #[inline]
+    pub const fn active_stat_features(&self) -> ActiveStatFeatures {
+        ActiveStatFeatures {
+            stamina_enabled: self.stamina_enabled,
+            variable_kick_enabled: self.variable_kick_enabled,
+            curve_shots_enabled: self.curve_shots_enabled,
+        }
+    }
 }
 
 impl Default for StadiumConfig {
@@ -208,6 +271,7 @@ impl StadiumGeometry {
             b_coef: 0.5,
             c_group: collision_flags::WALL,
             c_mask: collision_flags::BALL | collision_flags::RED | collision_flags::BLUE,
+            omega: 0.0,
         };
 
         let goalposts = [

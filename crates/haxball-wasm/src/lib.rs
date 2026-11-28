@@ -20,6 +20,8 @@ struct JsStatWeights {
     stamina: f32,
     #[serde(default)]
     regen: f32,
+    #[serde(default)]
+    finesse: f32,
 }
 
 impl From<JsStatWeights> for StatWeights {
@@ -30,6 +32,7 @@ impl From<JsStatWeights> for StatWeights {
             kick: w.kick,
             stamina: w.stamina,
             regen: w.regen,
+            finesse: w.finesse,
         }
     }
 }
@@ -42,6 +45,8 @@ struct JsPlayerAttributes {
     max_kick_strength: f32,
     max_stamina: f32,
     stamina_regen_max: f32,
+    max_spin_impulse: f32,
+    curve_stamina_cost_mult: f32,
 }
 
 impl From<PlayerAttributes> for JsPlayerAttributes {
@@ -52,6 +57,8 @@ impl From<PlayerAttributes> for JsPlayerAttributes {
             max_kick_strength: a.max_kick_strength,
             max_stamina: a.max_stamina,
             stamina_regen_max: a.stamina_regen_max,
+            max_spin_impulse: a.max_spin_impulse,
+            curve_stamina_cost_mult: a.curve_stamina_cost_mult,
         }
     }
 }
@@ -64,6 +71,7 @@ struct JsEntityObservation {
     vx: f32,
     vy: f32,
     radius: f32,
+    omega: f32,
 }
 
 #[derive(Serialize)]
@@ -107,6 +115,9 @@ struct JsGameStateSnapshot {
     phase: &'static str,
     scores: [u8; 2],
     stamina_kick_enabled: bool,
+    stamina_enabled: bool,
+    variable_kick_enabled: bool,
+    curve_shots_enabled: bool,
     player_stats_enabled: bool,
     pitch: JsPitchInfo,
     ball: JsEntityObservation,
@@ -123,6 +134,13 @@ fn default_min_fatigue_kick() -> f32 { StadiumConfig::classic().min_fatigue_kick
 fn default_goal_stamina_recovery() -> f32 { StadiumConfig::classic().goal_stamina_recovery }
 fn default_kick_power_mults() -> [f32; 4] { StadiumConfig::classic().kick_power_mults }
 fn default_kick_stamina_costs() -> [f32; 4] { StadiumConfig::classic().kick_stamina_costs }
+fn default_magnus_coef() -> f32 { StadiumConfig::classic().magnus_coef }
+fn default_spin_damping() -> f32 { StadiumConfig::classic().spin_damping }
+fn default_kick_spin_carryover() -> f32 { StadiumConfig::classic().kick_spin_carryover }
+fn default_wall_spin_retention() -> f32 { StadiumConfig::classic().wall_spin_retention }
+fn default_wall_english_coef() -> f32 { StadiumConfig::classic().wall_english_coef }
+fn default_max_curve_stamina_cost() -> f32 { StadiumConfig::classic().max_curve_stamina_cost }
+fn default_base_max_spin_impulse() -> f32 { StadiumConfig::classic().base_max_spin_impulse }
 fn default_fog_of_stats() -> bool { true }
 
 #[derive(Serialize, Deserialize)]
@@ -158,6 +176,10 @@ pub struct JsPhysicsConfig {
     pub kickoff_jitter: f32,
     #[serde(default)]
     pub stamina_kick_enabled: bool,
+    #[serde(default)]
+    pub stamina_enabled: bool,
+    #[serde(default)]
+    pub variable_kick_enabled: bool,
     #[serde(default = "default_sprint_accel_mult")]
     pub sprint_accel_mult: f32,
     #[serde(default = "default_sprint_drain_per_tick")]
@@ -178,6 +200,22 @@ pub struct JsPhysicsConfig {
     pub kick_power_mults: [f32; 4],
     #[serde(default = "default_kick_stamina_costs")]
     pub kick_stamina_costs: [f32; 4],
+    #[serde(default)]
+    pub curve_shots_enabled: bool,
+    #[serde(default = "default_magnus_coef")]
+    pub magnus_coef: f32,
+    #[serde(default = "default_spin_damping")]
+    pub spin_damping: f32,
+    #[serde(default = "default_kick_spin_carryover")]
+    pub kick_spin_carryover: f32,
+    #[serde(default = "default_wall_spin_retention")]
+    pub wall_spin_retention: f32,
+    #[serde(default = "default_wall_english_coef")]
+    pub wall_english_coef: f32,
+    #[serde(default = "default_max_curve_stamina_cost")]
+    pub max_curve_stamina_cost: f32,
+    #[serde(default = "default_base_max_spin_impulse")]
+    pub base_max_spin_impulse: f32,
     #[serde(default)]
     pub player_stats_enabled: bool,
     #[serde(default = "default_fog_of_stats")]
@@ -215,6 +253,8 @@ impl From<StadiumConfig> for JsPhysicsConfig {
             score_limit: c.score_limit,
             kickoff_jitter: c.kickoff_jitter,
             stamina_kick_enabled: c.stamina_kick_enabled,
+            stamina_enabled: c.stamina_enabled,
+            variable_kick_enabled: c.variable_kick_enabled,
             sprint_accel_mult: c.sprint_accel_mult,
             sprint_drain_per_tick: c.sprint_drain_per_tick,
             move_stamina_delta_per_tick: c.move_stamina_delta_per_tick,
@@ -225,6 +265,14 @@ impl From<StadiumConfig> for JsPhysicsConfig {
             goal_stamina_recovery: c.goal_stamina_recovery,
             kick_power_mults: c.kick_power_mults,
             kick_stamina_costs: c.kick_stamina_costs,
+            curve_shots_enabled: c.curve_shots_enabled,
+            magnus_coef: c.magnus_coef,
+            spin_damping: c.spin_damping,
+            kick_spin_carryover: c.kick_spin_carryover,
+            wall_spin_retention: c.wall_spin_retention,
+            wall_english_coef: c.wall_english_coef,
+            max_curve_stamina_cost: c.max_curve_stamina_cost,
+            base_max_spin_impulse: c.base_max_spin_impulse,
             player_stats_enabled: c.player_stats_enabled,
             fog_of_stats: c.fog_of_stats,
         }
@@ -272,6 +320,13 @@ impl JsPhysicsConfig {
             self.kick_stamina_costs[1],
             self.kick_stamina_costs[2],
             self.kick_stamina_costs[3],
+            self.magnus_coef,
+            self.spin_damping,
+            self.kick_spin_carryover,
+            self.wall_spin_retention,
+            self.wall_english_coef,
+            self.max_curve_stamina_cost,
+            self.base_max_spin_impulse,
         ];
         if !floats.iter().all(|v| v.is_finite()) {
             return Err("physics config contains non-finite float");
@@ -311,11 +366,18 @@ impl JsPhysicsConfig {
             || !(0.0..=1.0).contains(&self.goal_stamina_recovery)
             || !self.kick_power_mults.iter().all(|v| (0.05..=3.0).contains(v))
             || !self.kick_stamina_costs.iter().all(|v| (0.0..=1.0).contains(v))
+            || !(0.0..=0.2).contains(&self.magnus_coef)
+            || !(0.5..=1.0).contains(&self.spin_damping)
+            || !(0.0..=1.0).contains(&self.kick_spin_carryover)
+            || !(0.0..=1.0).contains(&self.wall_spin_retention)
+            || !(0.0..=0.5).contains(&self.wall_english_coef)
+            || !(0.0..=1.0).contains(&self.max_curve_stamina_cost)
+            || !(0.0..=2.0).contains(&self.base_max_spin_impulse)
         {
             return Err("physics config contains out-of-range values");
         }
 
-        Ok(StadiumConfig {
+        let mut cfg = StadiumConfig {
             pitch_half_width: self.pitch_half_width,
             pitch_half_height: self.pitch_half_height,
             outer_half_width: self.outer_half_width,
@@ -343,7 +405,9 @@ impl JsPhysicsConfig {
             match_duration_ticks: self.match_duration_ticks,
             score_limit: self.score_limit,
             kickoff_jitter: self.kickoff_jitter,
-            stamina_kick_enabled: self.stamina_kick_enabled || self.player_stats_enabled,
+            stamina_kick_enabled: self.stamina_kick_enabled,
+            stamina_enabled: self.stamina_enabled,
+            variable_kick_enabled: self.variable_kick_enabled,
             sprint_accel_mult: self.sprint_accel_mult,
             sprint_drain_per_tick: self.sprint_drain_per_tick,
             move_stamina_delta_per_tick: self.move_stamina_delta_per_tick,
@@ -354,9 +418,19 @@ impl JsPhysicsConfig {
             goal_stamina_recovery: self.goal_stamina_recovery,
             kick_power_mults: self.kick_power_mults,
             kick_stamina_costs: self.kick_stamina_costs,
+            curve_shots_enabled: self.curve_shots_enabled,
+            magnus_coef: self.magnus_coef,
+            spin_damping: self.spin_damping,
+            kick_spin_carryover: self.kick_spin_carryover,
+            wall_spin_retention: self.wall_spin_retention,
+            wall_english_coef: self.wall_english_coef,
+            max_curve_stamina_cost: self.max_curve_stamina_cost,
+            base_max_spin_impulse: self.base_max_spin_impulse,
             player_stats_enabled: self.player_stats_enabled,
             fog_of_stats: self.fog_of_stats,
-        })
+        };
+        cfg.sync_feature_flags();
+        Ok(cfg)
     }
 }
 
@@ -427,6 +501,17 @@ impl WasmGameEngine {
         self.state.step(&parsed[..self.state.active_players]);
     }
 
+    /// Advances the simulation by one 1/60s tick using 1-byte masks + signed `-100..=100` curve requests.
+    pub fn step_with_curves(&mut self, inputs: &[u8], curves: &[i8]) {
+        let mut parsed = [PlayerInput::default(); MAX_PLAYERS];
+        let count = inputs.len().min(MAX_PLAYERS);
+        for i in 0..count {
+            let curve = curves.get(i).copied().unwrap_or(0);
+            parsed[i] = PlayerInput::with_curve(inputs[i], curve);
+        }
+        self.state.step(&parsed[..self.state.active_players]);
+    }
+
     /// Advances the simulation by `ticks` ticks from a flat input buffer of length `>= ticks * active_players`.
     pub fn step_many(&mut self, flat_inputs: &[u8], ticks: u32) -> Result<(), JsValue> {
         let stride = self.state.active_players;
@@ -444,6 +529,34 @@ impl WasmGameEngine {
             let base = t * stride;
             for i in 0..stride {
                 parsed[i] = PlayerInput::new(flat_inputs[base + i]);
+            }
+            self.state.step(&parsed[..stride]);
+        }
+        Ok(())
+    }
+
+    /// Advances the simulation by `ticks` ticks from parallel flat input and signed curve buffers.
+    pub fn step_many_with_curves(
+        &mut self,
+        flat_inputs: &[u8],
+        flat_curves: &[i8],
+        ticks: u32,
+    ) -> Result<(), JsValue> {
+        let stride = self.state.active_players;
+        let required = (ticks as usize)
+            .checked_mul(stride)
+            .ok_or_else(|| JsValue::from_str("tick count overflow"))?;
+        if flat_inputs.len() < required || flat_curves.len() < required {
+            return Err(JsValue::from_str(
+                "flat input/curve buffer shorter than ticks * active_players",
+            ));
+        }
+
+        let mut parsed = [PlayerInput::default(); MAX_PLAYERS];
+        for t in 0..(ticks as usize) {
+            let base = t * stride;
+            for i in 0..stride {
+                parsed[i] = PlayerInput::with_curve(flat_inputs[base + i], flat_curves[base + i]);
             }
             self.state.step(&parsed[..stride]);
         }
@@ -483,6 +596,9 @@ impl WasmGameEngine {
             phase: phase_str(obs.phase),
             scores: obs.scores,
             stamina_kick_enabled: self.state.config.stamina_kick_enabled,
+            stamina_enabled: self.state.config.stamina_enabled,
+            variable_kick_enabled: self.state.config.variable_kick_enabled,
+            curve_shots_enabled: self.state.config.curve_shots_enabled,
             player_stats_enabled: self.state.config.player_stats_enabled,
             pitch: JsPitchInfo {
                 width: obs.pitch_half_width * 2.0,
@@ -500,6 +616,7 @@ impl WasmGameEngine {
                 vx: obs.ball.vx,
                 vy: obs.ball.vy,
                 radius: obs.ball.radius,
+                omega: obs.ball.omega,
             },
             players,
         };

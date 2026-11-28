@@ -13,7 +13,12 @@ A deterministic 60 Hz 2D circle-physics **HaxBall** engine written in Rust, comp
     - `big` (`1100x480` playable pitch, `1200x540` outer arena, `160`-unit goal mouths) — 3v3 / 4v4
     - `huge` (`1500x640` playable pitch, `1620x720` outer arena, `210`-unit goal mouths) — 5v5 / 6v6
   - Optional deterministic **SplitMix64 kickoff jitter** (`--jitter 0..=40`) to break symmetry in self-play and multi-seed evaluation.
-  - Compact, bit-exact `.replay.json` format with FNV-1a state-hash verification.
+  - **Decoupled Opt-In Gameplay Mechanics**:
+    - `--stamina`: Per-player stamina pool (`0.0..=1.0`), `1.35×` sprint drain, `5.5×` standing active-rest recovery, fatigue curves, and goal partial recovery.
+    - `--variable-kick`: 4-tier discrete kick power (`SOFT 0.40×`, `MEDIUM 0.70×`, `STANDARD 1.00×`, `POWER 1.30×`); legacy `--stamina-kick` enables both `--stamina` and `--variable-kick`.
+    - `--curve-shots`: 2D Magnus lateral acceleration (`k_magnus = 0.015`), damped ball angular velocity (`omega` in `[-1, 1]`, `0.985`/tick air damping), wall/goalpost bounce english (`0.50×` retention, `0.08` tangential kick), `0.25×` spin carryover on subsequent kicks, and a lighter `0.10` stamina surcharge when `--stamina` is active.
+    - `--player-stats`: Pre-match zero-sum per-player stat customization (`cruise`, `sprint`, `kick`, `stamina`, `regen`, `finesse`) that dynamically projects only the dimensions matching enabled mechanics (requiring at least one enabled mechanic; defaults to stamina + variable kick if passed alone for `v4` compatibility). When `--curve-shots` is enabled, `finesse` controls both `max_spin_impulse` (`0.35–1.00`) and, when `--stamina` is also active, curve stamina cost scaling (`1.30×–0.70×`).
+  - Compact, bit-exact `.replay.json` format (`HXB1`/`HXB2`/`HXB3` snapshots + optional `curvesB64`) with FNV-1a state-hash verification.
 - **Browser App (`web/` + `crates/haxball-wasm`)**:
   - **Playground**: Real-time 60 Hz Canvas gameplay with 2-player local controls (`WASD + Space` vs `Arrows + Enter`), stadium/team switching, and live physics tuning sliders.
   - **Replay Theater**: Load any `.replay.json` (or select bundled tournament highlights), scrub via periodic keyframes, jump to goal markers, verify bit-exact Wasm state hashes, and export WebM clips.
@@ -89,7 +94,7 @@ cargo test
    ```
 
 3. Open `http://127.0.0.1:5173/` in your browser:
-   - **Playground tab**: Play locally (Red: `WASD` + `Space`/`X`, Blue: `Arrows` + `Enter`/`R-Shift`), switch stadium presets (`classic`, `big`, `huge`), or tweak live physics parameters.
+   - **Playground tab**: Play locally (Red: `WASD` + `L-Shift` sprint + `Q`/`C`/`Space`/`E` kick tiers + `Z`/`R` curve; Blue: `Arrows` + `/` sprint + `[`/`;`/`Enter`/`]` kick tiers + `,`/`.` curve), switch stadium presets (`classic`, `big`, `huge`), toggle independent mechanics (`Stamina`, `Variable Kick`, `Curve Shots`, `Player Stat Customization`), or tweak live physics parameters.
    - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0`, `tournament_v1`, `tournament_v2`, `tournament_v3`, and `tournament_v4` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
 
 ---

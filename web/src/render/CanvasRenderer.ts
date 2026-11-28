@@ -16,6 +16,7 @@ export class CanvasRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private ballTrail: TrailPoint[] = [];
+  private ballSeamAngle = 0;
   private lastTick = -1;
   private lastPhase: GameStateSnapshot['phase'] | null = null;
   private lastScores: [number, number] | null = null;
@@ -32,6 +33,7 @@ export class CanvasRenderer {
 
   clearTrail(): void {
     this.ballTrail = [];
+    this.ballSeamAngle = 0;
     this.lastTick = -1;
     this.lastPhase = null;
     this.lastScores = null;
@@ -72,9 +74,11 @@ export class CanvasRenderer {
     // Update ball trail on tick advance (reset if match restarted, jumped, or reset to kickoff)
     if (enteredKickoff || snapshot.tick < this.lastTick || snapshot.tick - this.lastTick > 10) {
       this.ballTrail = [];
+      this.ballSeamAngle = 0;
     }
     if (snapshot.tick !== this.lastTick) {
       this.lastTick = snapshot.tick;
+      this.ballSeamAngle += (snapshot.ball.omega ?? 0) * 0.45;
       const speedSq =
         snapshot.ball.vx * snapshot.ball.vx + snapshot.ball.vy * snapshot.ball.vy;
       if (speedSq > 0.25) {
@@ -296,12 +300,32 @@ export class CanvasRenderer {
     const len = this.ballTrail.length;
     if (len < 2) return;
 
+    const omega = snapshot.ball.omega ?? 0;
+    const spinAbs = Math.abs(omega);
+    let r = 255;
+    let g = 255;
+    let b = 255;
+    let maxAlpha = 0.22;
+    if (spinAbs > 0.15) {
+      const blend = Math.min(1, (spinAbs - 0.15) / 0.85);
+      if (omega > 0) {
+        r = Math.round(255 - 221 * blend);
+        g = Math.round(255 - 44 * blend);
+        b = Math.round(255 - 17 * blend);
+      } else {
+        r = 255;
+        g = Math.round(255 - 155 * blend);
+        b = Math.round(255 - 75 * blend);
+      }
+      maxAlpha = 0.22 + 0.28 * Math.min(1, spinAbs);
+    }
+
     for (let i = 0; i < len; i++) {
       const pt = this.ballTrail[i];
       const frac = (i + 1) / len;
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, snapshot.ball.radius * (0.35 + 0.55 * frac), 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(255, 255, 255, ${(frac * 0.22).toFixed(3)})`;
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${(frac * maxAlpha).toFixed(3)})`;
       ctx.fill();
     }
   }
@@ -319,7 +343,7 @@ export class CanvasRenderer {
       if (p.kickFlash > 0) {
         const progress = 1 - p.kickFlash / 8;
         const fade = 1 - progress;
-        if (snapshot.staminaKickEnabled) {
+        if (snapshot.variableKickEnabled ?? snapshot.staminaKickEnabled) {
           let lum = 0.92;
           let lineWidth = 2.7;
           let baseR = 4;
@@ -377,7 +401,8 @@ export class CanvasRenderer {
       ctx.stroke();
 
       // Subtle edge overlay when sprinting (amber-gold) or recovering stamina (soft emerald)
-      if (snapshot.staminaKickEnabled && p.staminaState > 0) {
+      const staminaOn = Boolean(snapshot.staminaEnabled ?? snapshot.staminaKickEnabled);
+      if (staminaOn && p.staminaState > 0) {
         ctx.beginPath();
         if (p.staminaState === 1) {
           ctx.arc(p.x, p.y, p.radius + 1.8, 0, Math.PI * 2);
@@ -402,8 +427,8 @@ export class CanvasRenderer {
       ctx.textBaseline = 'middle';
       ctx.fillText(String(label), p.x, p.y + 0.5);
 
-      // Per-player stamina bar when Stamina & Variable Kick mode is enabled
-      if (snapshot.staminaKickEnabled) {
+      // Per-player stamina bar when Stamina mode is enabled
+      if (staminaOn) {
         const maxSt = p.maxStamina ?? 1;
         const st = Math.max(0, Math.min(1, (p.stamina ?? maxSt) / Math.max(1e-6, maxSt)));
         const barW = p.radius * 2;
@@ -439,6 +464,23 @@ export class CanvasRenderer {
     ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
     ctx.fillStyle = '#f8fafc';
     ctx.fill();
+
+    // Spinning seam indicator when angular velocity is active
+    const omega = ball.omega ?? 0;
+    if (Math.abs(omega) > 0.15) {
+      const r = ball.radius * 0.85;
+      const dx = Math.cos(this.ballSeamAngle) * r;
+      const dy = Math.sin(this.ballSeamAngle) * r;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(ball.x - dx, ball.y - dy);
+      ctx.lineTo(ball.x + dx, ball.y + dy);
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = omega > 0 ? 'rgba(6, 182, 212, 0.9)' : 'rgba(236, 72, 153, 0.9)';
+      ctx.stroke();
+      ctx.restore();
+    }
+
     ctx.lineWidth = 2;
     ctx.strokeStyle = '#0f172a';
     ctx.stroke();
@@ -471,11 +513,11 @@ export class CanvasRenderer {
     const { ctx } = this;
     const lines = [
       `TICK: ${snapshot.tick}  PHASE: ${snapshot.phase}`,
-      `BALL: (${snapshot.ball.x.toFixed(1)}, ${snapshot.ball.y.toFixed(1)})  VEL: (${snapshot.ball.vx.toFixed(2)}, ${snapshot.ball.vy.toFixed(2)})`,
+      `BALL: (${snapshot.ball.x.toFixed(1)}, ${snapshot.ball.y.toFixed(1)})  VEL: (${snapshot.ball.vx.toFixed(2)}, ${snapshot.ball.vy.toFixed(2)})${snapshot.curveShotsEnabled ? `  OMEGA: ${(snapshot.ball.omega ?? 0).toFixed(2)}` : ''}`,
       ...(stateHashHex ? [`HASH: ${stateHashHex}`] : []),
     ];
 
-    if (snapshot.staminaKickEnabled) {
+    if (snapshot.staminaEnabled ?? snapshot.staminaKickEnabled) {
       const redSt: string[] = [];
       const blueSt: string[] = [];
       let rIdx = 0;
