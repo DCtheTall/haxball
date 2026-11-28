@@ -5,7 +5,10 @@ use std::time::Instant;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use haxball_core::{GamePhase, GameState, PlayerInput, StadiumConfig, Team, MAX_PLAYERS};
+use haxball_core::{
+    GamePhase, GameState, PlayerAttributes, PlayerInput, StadiumConfig, StatWeights, Team,
+    MAX_PLAYERS,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::bot::TeamController;
@@ -30,6 +33,83 @@ pub struct ReplayKeyframe {
     pub state_b64: String,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayStatWeights {
+    #[serde(default)]
+    pub cruise: f32,
+    #[serde(default)]
+    pub sprint: f32,
+    #[serde(default)]
+    pub kick: f32,
+    #[serde(default)]
+    pub stamina: f32,
+    #[serde(default)]
+    pub regen: f32,
+}
+
+impl From<StatWeights> for ReplayStatWeights {
+    fn from(w: StatWeights) -> Self {
+        Self {
+            cruise: w.cruise,
+            sprint: w.sprint,
+            kick: w.kick,
+            stamina: w.stamina,
+            regen: w.regen,
+        }
+    }
+}
+
+impl From<ReplayStatWeights> for StatWeights {
+    fn from(w: ReplayStatWeights) -> Self {
+        Self {
+            cruise: w.cruise,
+            sprint: w.sprint,
+            kick: w.kick,
+            stamina: w.stamina,
+            regen: w.regen,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayPlayerAttributes {
+    pub cruise_accel: f32,
+    pub sprint_mult: f32,
+    pub max_kick_strength: f32,
+    pub max_stamina: f32,
+    pub stamina_regen_max: f32,
+}
+
+impl From<PlayerAttributes> for ReplayPlayerAttributes {
+    fn from(a: PlayerAttributes) -> Self {
+        Self {
+            cruise_accel: a.cruise_accel,
+            sprint_mult: a.sprint_mult,
+            max_kick_strength: a.max_kick_strength,
+            max_stamina: a.max_stamina,
+            stamina_regen_max: a.stamina_regen_max,
+        }
+    }
+}
+
+impl From<ReplayPlayerAttributes> for PlayerAttributes {
+    fn from(a: ReplayPlayerAttributes) -> Self {
+        Self {
+            cruise_accel: a.cruise_accel,
+            sprint_mult: a.sprint_mult,
+            max_kick_strength: a.max_kick_strength,
+            max_stamina: a.max_stamina,
+            stamina_regen_max: a.stamina_regen_max,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayMetadata {
@@ -43,6 +123,10 @@ pub struct ReplayMetadata {
     pub kickoff_jitter: f32,
     #[serde(default)]
     pub stamina_kick_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub player_stats_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_stat_weights: Option<Vec<ReplayStatWeights>>,
     pub red_team: String,
     pub blue_team: String,
     pub final_score: [u8; 2],
@@ -200,6 +284,7 @@ pub struct MatchOptions {
     pub score_limit: Option<u8>,
     pub kickoff_jitter: f32,
     pub stamina_kick_enabled: bool,
+    pub player_stats_enabled: bool,
     pub keyframe_interval: u32,
     pub record_replay: bool,
 }
@@ -214,6 +299,7 @@ impl Default for MatchOptions {
             score_limit: None,
             kickoff_jitter: 0.0,
             stamina_kick_enabled: false,
+            player_stats_enabled: false,
             keyframe_interval: DEFAULT_KEYFRAME_INTERVAL,
             record_replay: true,
         }
@@ -235,7 +321,8 @@ pub fn run_match_with_telemetry(
         cfg.score_limit = score_limit;
     }
     cfg.kickoff_jitter = sanitize_jitter(opts.kickoff_jitter);
-    cfg.stamina_kick_enabled = opts.stamina_kick_enabled;
+    cfg.player_stats_enabled = opts.player_stats_enabled;
+    cfg.stamina_kick_enabled = opts.stamina_kick_enabled || opts.player_stats_enabled;
 
     let mut state = GameState::with_config(opts.seed, opts.team_size, cfg);
     let team_size = state.team_size;
@@ -378,6 +465,18 @@ pub fn run_match_with_telemetry(
                 score_limit: cfg.score_limit,
                 kickoff_jitter: cfg.kickoff_jitter,
                 stamina_kick_enabled: cfg.stamina_kick_enabled,
+                player_stats_enabled: cfg.player_stats_enabled,
+                player_stat_weights: if cfg.player_stats_enabled {
+                    Some(
+                        state.player_stat_weights[..active_players]
+                            .iter()
+                            .copied()
+                            .map(ReplayStatWeights::from)
+                            .collect(),
+                    )
+                } else {
+                    None
+                },
                 red_team,
                 blue_team,
                 final_score: state.scores,
@@ -448,9 +547,17 @@ pub fn verify_replay(replay: &ReplayFile) -> Result<String, String> {
     cfg.match_duration_ticks = replay.metadata.match_duration_ticks;
     cfg.score_limit = replay.metadata.score_limit;
     cfg.kickoff_jitter = sanitize_jitter(replay.metadata.kickoff_jitter);
-    cfg.stamina_kick_enabled = replay.metadata.stamina_kick_enabled;
+    cfg.player_stats_enabled = replay.metadata.player_stats_enabled;
+    cfg.stamina_kick_enabled =
+        replay.metadata.stamina_kick_enabled || replay.metadata.player_stats_enabled;
 
     let mut state = GameState::with_config(replay.metadata.seed, replay.metadata.team_size, cfg);
+    if cfg.player_stats_enabled {
+        if let Some(ref weights) = replay.metadata.player_stat_weights {
+            let core_weights: Vec<StatWeights> = weights.iter().copied().map(Into::into).collect();
+            state.set_player_stat_weights(&core_weights);
+        }
+    }
     let mut tick_inputs = [PlayerInput::default(); MAX_PLAYERS];
 
     for t in 0..(replay.metadata.total_ticks as usize) {

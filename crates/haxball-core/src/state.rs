@@ -4,8 +4,8 @@ use crate::math::{deterministic_signed_unit, Vec2};
 use crate::physics::{resolve_disc_disc, resolve_disc_plane, resolve_disc_segment};
 use crate::stadium::{StadiumConfig, StadiumGeometry};
 use crate::types::{
-    collision_flags, Disk, EntityObservation, GamePhase, ObservationSnapshot, PlayerInput,
-    PlayerObservation, Team, MAX_PLAYERS,
+    collision_flags, Disk, EntityObservation, GamePhase, ObservationSnapshot, PlayerAttributes,
+    PlayerInput, PlayerObservation, StatWeights, Team, MAX_PLAYERS,
 };
 
 const KICK_FLASH_TICKS: u8 = 8;
@@ -39,6 +39,8 @@ pub struct GameState {
     pub kick_power_armed: [u8; MAX_PLAYERS],
     pub last_kick_power: [u8; MAX_PLAYERS],
     pub stamina_state: [u8; MAX_PLAYERS],
+    pub player_stat_weights: [StatWeights; MAX_PLAYERS],
+    pub player_attributes: [PlayerAttributes; MAX_PLAYERS],
     pub goal_reset_timer: u16,
     pub next_kickoff_team: Team,
     pub last_touch_team: Option<Team>,
@@ -52,7 +54,10 @@ impl GameState {
     }
 
     /// Creates a new match with an explicit `StadiumConfig`.
-    pub fn with_config(seed: u64, team_size: usize, config: StadiumConfig) -> Self {
+    pub fn with_config(seed: u64, team_size: usize, mut config: StadiumConfig) -> Self {
+        if config.player_stats_enabled {
+            config.stamina_kick_enabled = true;
+        }
         let clamped_team_size = team_size.clamp(1, MAX_PLAYERS / 2);
         let active_players = clamped_team_size * 2;
         let geometry = StadiumGeometry::from_config(&config);
@@ -77,6 +82,8 @@ impl GameState {
             kick_power_armed: [0; MAX_PLAYERS],
             last_kick_power: [0; MAX_PLAYERS],
             stamina_state: [0; MAX_PLAYERS],
+            player_stat_weights: [StatWeights::default(); MAX_PLAYERS],
+            player_attributes: [PlayerAttributes::default(); MAX_PLAYERS],
             goal_reset_timer: 0,
             next_kickoff_team: Team::Red,
             last_touch_team: None,
@@ -88,7 +95,10 @@ impl GameState {
 
     /// Updates physics configuration live (e.g. from the Playground tuning UI),
     /// rebuilding static geometry and syncing active disc properties without resetting scores.
-    pub fn apply_config(&mut self, config: StadiumConfig) {
+    pub fn apply_config(&mut self, mut config: StadiumConfig) {
+        if config.player_stats_enabled {
+            config.stamina_kick_enabled = true;
+        }
         self.config = config;
         self.geometry = StadiumGeometry::from_config(&config);
 
@@ -103,11 +113,64 @@ impl GameState {
             self.players[i].damping = config.player_damping;
             self.players[i].b_coef = config.player_b_coef;
         }
+        if !config.player_stats_enabled {
+            self.player_stat_weights = [StatWeights::default(); MAX_PLAYERS];
+            self.player_attributes = [PlayerAttributes::default(); MAX_PLAYERS];
+        }
         if !config.stamina_kick_enabled {
             self.stamina = [1.0; MAX_PLAYERS];
             self.kick_power_armed = [0; MAX_PLAYERS];
             self.last_kick_power = [0; MAX_PLAYERS];
             self.stamina_state = [0; MAX_PLAYERS];
+        } else {
+            for i in 0..self.active_players {
+                let cap = if config.player_stats_enabled {
+                    self.player_attributes[i].max_stamina
+                } else {
+                    1.0
+                };
+                self.stamina[i] = self.stamina[i].clamp(0.0, cap);
+            }
+        }
+    }
+
+    /// Configures per-player zero-sum stat weights for active players (`0..active_players`).
+    /// Ignored when `config.player_stats_enabled` is `false` (preserving legacy determinism).
+    pub fn set_player_stat_weights(&mut self, weights: &[StatWeights]) {
+        if !self.config.player_stats_enabled {
+            return;
+        }
+        for i in 0..self.active_players {
+            let w = weights.get(i).copied().unwrap_or_default().normalized();
+            let attrs = w.to_validated_attributes();
+            self.player_stat_weights[i] = w;
+            self.player_attributes[i] = attrs;
+            if self.tick == 0 {
+                self.stamina[i] = attrs.max_stamina;
+            } else {
+                self.stamina[i] = self.stamina[i].clamp(0.0, attrs.max_stamina);
+            }
+        }
+    }
+
+    /// Configures zero-sum stat weights for one team's controlled players (`0..team_size`).
+    /// Ignored when `config.player_stats_enabled` is `false`.
+    pub fn set_team_stat_weights(&mut self, team: Team, weights: &[StatWeights]) {
+        if !self.config.player_stats_enabled {
+            return;
+        }
+        let start = if team == Team::Red { 0 } else { self.team_size };
+        for slot in 0..self.team_size {
+            let idx = start + slot;
+            let w = weights.get(slot).copied().unwrap_or_default().normalized();
+            let attrs = w.to_validated_attributes();
+            self.player_stat_weights[idx] = w;
+            self.player_attributes[idx] = attrs;
+            if self.tick == 0 {
+                self.stamina[idx] = attrs.max_stamina;
+            } else {
+                self.stamina[idx] = self.stamina[idx].clamp(0.0, attrs.max_stamina);
+            }
         }
     }
 
@@ -278,11 +341,16 @@ impl GameState {
             self.kick_power_armed[i] = 0;
             self.last_kick_power[i] = 0;
             self.stamina_state[i] = 0;
+            let max_stam = if self.config.player_stats_enabled {
+                self.player_attributes[i].max_stamina
+            } else {
+                1.0
+            };
             if self.tick == 0 || !self.config.stamina_kick_enabled {
-                self.stamina[i] = 1.0;
+                self.stamina[i] = max_stam;
             } else {
                 self.stamina[i] =
-                    (self.stamina[i] + self.config.goal_stamina_recovery).clamp(0.0, 1.0);
+                    (self.stamina[i] + self.config.goal_stamina_recovery).clamp(0.0, max_stam);
             }
         }
     }
@@ -323,12 +391,30 @@ impl GameState {
             self.is_kicking[i] = kicking_now;
 
             let dir = input.move_dir();
-            let base_accel = if kicking_now {
+            let custom_stats = self.config.player_stats_enabled;
+            let attrs = self.player_attributes[i];
+            let base_accel = if custom_stats {
+                if kicking_now {
+                    if self.config.player_accel > 1e-6 {
+                        self.config.kicking_accel * (attrs.cruise_accel / self.config.player_accel)
+                    } else {
+                        self.config.kicking_accel
+                    }
+                } else {
+                    attrs.cruise_accel
+                }
+            } else if kicking_now {
                 self.config.kicking_accel
             } else {
                 self.config.player_accel
             };
             let accel = if self.config.stamina_kick_enabled {
+                let max_stam = if custom_stats { attrs.max_stamina } else { 1.0 };
+                let idle_regen = if custom_stats {
+                    attrs.stamina_regen_max
+                } else {
+                    self.config.idle_regen_per_tick
+                };
                 let is_moving = dir.x != 0.0 || dir.y != 0.0;
                 let sprinting = is_moving
                     && !kicking_now
@@ -337,19 +423,18 @@ impl GameState {
                 let prev_stamina = self.stamina[i];
                 if sprinting {
                     self.stamina[i] =
-                        (self.stamina[i] - self.config.sprint_drain_per_tick).clamp(0.0, 1.0);
+                        (self.stamina[i] - self.config.sprint_drain_per_tick).clamp(0.0, max_stam);
                     self.stamina_state[i] = 1;
                 } else if is_moving {
-                    self.stamina[i] =
-                        (self.stamina[i] + self.config.move_stamina_delta_per_tick).clamp(0.0, 1.0);
+                    self.stamina[i] = (self.stamina[i] + self.config.move_stamina_delta_per_tick)
+                        .clamp(0.0, max_stam);
                     self.stamina_state[i] = if self.stamina[i] > prev_stamina + 1e-6 {
                         2
                     } else {
                         0
                     };
                 } else if !kicking_now {
-                    self.stamina[i] =
-                        (self.stamina[i] + self.config.idle_regen_per_tick).clamp(0.0, 1.0);
+                    self.stamina[i] = (self.stamina[i] + idle_regen).clamp(0.0, max_stam);
                     self.stamina_state[i] = if self.stamina[i] > prev_stamina + 1e-6 {
                         3
                     } else {
@@ -358,10 +443,19 @@ impl GameState {
                 } else {
                     self.stamina_state[i] = 0;
                 }
+                let stamina_ratio = if custom_stats {
+                    (self.stamina[i] / max_stam.max(1e-6)).clamp(0.0, 1.0)
+                } else {
+                    self.stamina[i]
+                };
                 let fatigue_mult = self.config.min_fatigue_accel_mult
-                    + (1.0 - self.config.min_fatigue_accel_mult) * self.stamina[i];
+                    + (1.0 - self.config.min_fatigue_accel_mult) * stamina_ratio;
                 let sprint_mult = if sprinting {
-                    self.config.sprint_accel_mult
+                    if custom_stats {
+                        attrs.sprint_mult
+                    } else {
+                        self.config.sprint_accel_mult
+                    }
                 } else {
                     1.0
                 };
@@ -390,14 +484,30 @@ impl GameState {
                     };
                     let impulse_mag = if self.config.stamina_kick_enabled {
                         let tier = (self.kick_power_armed[i] as usize).min(3);
+                        let custom_stats = self.config.player_stats_enabled;
+                        let max_stam = if custom_stats {
+                            self.player_attributes[i].max_stamina
+                        } else {
+                            1.0
+                        };
+                        let base_kick = if custom_stats {
+                            self.player_attributes[i].max_kick_strength
+                        } else {
+                            self.config.kick_strength
+                        };
+                        let stamina_ratio = if custom_stats {
+                            (self.stamina[i] / max_stam.max(1e-6)).clamp(0.0, 1.0)
+                        } else {
+                            self.stamina[i]
+                        };
                         let kick_fatigue = self.config.min_fatigue_kick_mult
-                            + (1.0 - self.config.min_fatigue_kick_mult) * self.stamina[i];
-                        let mag = self.config.kick_strength
+                            + (1.0 - self.config.min_fatigue_kick_mult) * stamina_ratio;
+                        let mag = base_kick
                             * self.config.kick_power_mults[tier]
                             * kick_fatigue
                             * self.ball.inv_mass;
                         self.stamina[i] = (self.stamina[i] - self.config.kick_stamina_costs[tier])
-                            .clamp(0.0, 1.0);
+                            .clamp(0.0, max_stam);
                         self.last_kick_power[i] = tier as u8;
                         mag
                     } else {
@@ -558,12 +668,19 @@ impl GameState {
             kick_cooldown: 0,
             kick_flash: 0,
             stamina: 1.0,
+            max_stamina: 1.0,
             last_kick_power: 0,
             stamina_state: 0,
+            attributes: PlayerAttributes::default(),
         }; MAX_PLAYERS];
 
         for (i, slot) in players.iter_mut().enumerate().take(self.active_players) {
             let p = &self.players[i];
+            let attrs = if self.config.player_stats_enabled {
+                self.player_attributes[i]
+            } else {
+                PlayerAttributes::default()
+            };
             *slot = PlayerObservation {
                 id: i as u8,
                 team: self.player_team(i),
@@ -576,8 +693,10 @@ impl GameState {
                 kick_cooldown: self.kick_cooldowns[i],
                 kick_flash: self.kick_flash[i],
                 stamina: self.stamina[i],
+                max_stamina: attrs.max_stamina,
                 last_kick_power: self.last_kick_power[i],
                 stamina_state: self.stamina_state[i],
+                attributes: attrs,
             };
         }
 
@@ -664,6 +783,14 @@ impl GameState {
             if self.config.stamina_kick_enabled {
                 mix(&mut h, &canon_f32(self.stamina[i]).to_le_bytes());
                 mix(&mut h, &[self.kick_power_armed[i], self.last_kick_power[i]]);
+            }
+            if self.config.player_stats_enabled {
+                let a = &self.player_attributes[i];
+                mix(&mut h, &canon_f32(a.cruise_accel).to_le_bytes());
+                mix(&mut h, &canon_f32(a.sprint_mult).to_le_bytes());
+                mix(&mut h, &canon_f32(a.max_kick_strength).to_le_bytes());
+                mix(&mut h, &canon_f32(a.max_stamina).to_le_bytes());
+                mix(&mut h, &canon_f32(a.stamina_regen_max).to_le_bytes());
             }
         }
 
@@ -826,7 +953,12 @@ impl GameState {
                 if !raw_st.is_finite() {
                     return Err("snapshot contains non-finite stamina");
                 }
-                stamina[i] = raw_st.clamp(0.0, 1.0);
+                let max_cap = if self.config.player_stats_enabled {
+                    self.player_attributes[i].max_stamina
+                } else {
+                    1.0
+                };
+                stamina[i] = raw_st.clamp(0.0, max_cap);
                 let extra = read_slice(&mut offset, 2)?;
                 kick_power_armed[i] = extra[0] & 0b11;
                 last_kick_power[i] = extra[1] & 0b11;

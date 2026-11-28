@@ -4,7 +4,9 @@
 //! with perspective-normalized per-agent observations for self-play MARL.
 
 use haxball_core::math::splitmix64;
-use haxball_core::{GamePhase, GameState, PlayerInput, StadiumConfig, Team, MAX_PLAYERS};
+use haxball_core::{
+    GamePhase, GameState, PlayerInput, StadiumConfig, StatWeights, Team, MAX_PLAYERS,
+};
 use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArray2,
     PyUntypedArrayMethods,
@@ -126,7 +128,8 @@ impl VecHaxBallEnv {
         score_limit = 3,
         auto_reset = true,
         mirror_blue_actions = true,
-        stamina_kick_enabled = false
+        stamina_kick_enabled = false,
+        player_stats_enabled = false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -140,6 +143,7 @@ impl VecHaxBallEnv {
         auto_reset: bool,
         mirror_blue_actions: bool,
         stamina_kick_enabled: bool,
+        player_stats_enabled: bool,
     ) -> PyResult<Self> {
         if num_envs == 0 {
             return Err(PyValueError::new_err("num_envs must be >= 1"));
@@ -170,10 +174,11 @@ impl VecHaxBallEnv {
         config.match_duration_ticks = max_ticks;
         config.score_limit = score_limit;
         config.kickoff_jitter = kickoff_jitter;
-        config.stamina_kick_enabled = stamina_kick_enabled;
+        config.player_stats_enabled = player_stats_enabled;
+        config.stamina_kick_enabled = stamina_kick_enabled || player_stats_enabled;
 
         let active_players = team_size * 2;
-        let obs_dim = 4 + (if stamina_kick_enabled { 5 } else { 4 }) * active_players;
+        let obs_dim = 4 + (if config.stamina_kick_enabled { 5 } else { 4 }) * active_players;
 
         let envs: Vec<GameState> = (0..num_envs)
             .map(|i| {
@@ -242,8 +247,12 @@ impl VecHaxBallEnv {
                 .enumerate()
                 .for_each(|(i, ((env, ep), obs_slice))| {
                     *ep = 0;
+                    let prev_weights = env.player_stat_weights;
                     let env_seed = episode_seed(base_seed, i, 0);
                     *env = GameState::with_config(env_seed, team_size, config);
+                    if config.player_stats_enabled {
+                        env.set_player_stat_weights(&prev_weights[..team_size * 2]);
+                    }
                     write_env_observations(env, obs_slice);
                 });
         });
@@ -368,8 +377,12 @@ impl VecHaxBallEnv {
 
                         if is_done && auto_reset {
                             *ep = ep.wrapping_add(1);
+                            let prev_weights = env.player_stat_weights;
                             let next_seed = episode_seed(base_seed, env_idx, *ep);
                             *env = GameState::with_config(next_seed, team_size, config);
+                            if config.player_stats_enabled {
+                                env.set_player_stat_weights(&prev_weights[..active]);
+                            }
                         }
 
                         write_env_observations(env, obs_slice);
@@ -385,6 +398,29 @@ impl VecHaxBallEnv {
         let score_arr = scores_flat.into_pyarray(py).reshape([num_envs, 2])?;
 
         Ok((obs_arr, rew_arr, done_arr, score_arr))
+    }
+
+    /// Configures zero-sum stat weights `[cruise, sprint, kick, stamina, regen]` per player for one team (`0` = Red, `1` = Blue).
+    fn set_team_stat_weights(&mut self, team: usize, weights: Vec<[f32; 5]>) -> PyResult<()> {
+        let team_enum = match team {
+            0 => Team::Red,
+            1 => Team::Blue,
+            _ => return Err(PyValueError::new_err("team must be 0 (Red) or 1 (Blue)")),
+        };
+        let core_weights: Vec<StatWeights> = weights
+            .into_iter()
+            .map(|w| StatWeights {
+                cruise: w[0],
+                sprint: w[1],
+                kick: w[2],
+                stamina: w[3],
+                regen: w[4],
+            })
+            .collect();
+        for env in &mut self.envs {
+            env.set_team_stat_weights(team_enum, &core_weights);
+        }
+        Ok(())
     }
 
     /// Returns 16-char hex state hashes for all environments (for determinism checks).

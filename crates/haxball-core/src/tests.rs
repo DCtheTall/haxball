@@ -4,7 +4,10 @@ use crate::math::Vec2;
 use crate::physics::{resolve_disc_disc, resolve_disc_plane, resolve_disc_segment};
 use crate::stadium::StadiumConfig;
 use crate::state::GameState;
-use crate::types::{collision_flags, ArcGeometry, Disk, GamePhase, Plane, PlayerInput, Segment};
+use crate::types::{
+    collision_flags, ArcGeometry, Disk, GamePhase, Plane, PlayerAttributes, PlayerInput, Segment,
+    StatWeights, Team,
+};
 
 #[test]
 fn elastic_head_on_collision_conserves_momentum() {
@@ -628,4 +631,195 @@ fn stamina_hxb2_snapshot_roundtrip_is_bit_exact() {
         restored.step(&inp);
     }
     assert_eq!(restored.state_hash(), s.state_hash());
+}
+
+#[test]
+fn stat_weights_zero_sum_normalization_and_compound_sprint_clamp() {
+    // 1. Default 0.0 weights match v3 baseline exactly
+    let base = StatWeights::default().to_validated_attributes();
+    assert_eq!(base, PlayerAttributes::default());
+    assert!((base.cruise_accel - 0.100).abs() < 1e-6);
+    assert!((base.sprint_mult - 1.35).abs() < 1e-6);
+    assert!((base.max_kick_strength - 5.0).abs() < 1e-6);
+    assert!((base.max_stamina - 1.0).abs() < 1e-6);
+    assert!((base.stamina_regen_max - 0.0055).abs() < 1e-7);
+
+    // 2. Non-zero-sum & NaN inputs deterministically project to zero-sum within 1e-4
+    let bad = StatWeights {
+        cruise: f32::NAN,
+        sprint: 2.5,
+        kick: 1.0,
+        stamina: 1.0,
+        regen: -1.0,
+    };
+    let norm = bad.normalized();
+    let sum = norm.cruise + norm.sprint + norm.kick + norm.stamina + norm.regen;
+    assert!(sum.abs() <= 1e-4, "normalized sum must be 0, got {sum}");
+    for v in [norm.cruise, norm.sprint, norm.kick, norm.stamina, norm.regen] {
+        assert!(v.is_finite() && (-1.0..=1.0).contains(&v));
+    }
+
+    // 3. Compound sprint velocity safety clamp (cruise * sprint <= 0.195)
+    let maxed_speed = StatWeights {
+        cruise: 1.0,
+        sprint: 1.0,
+        kick: -1.0,
+        stamina: -0.5,
+        regen: -0.5,
+    }
+    .to_validated_attributes();
+    assert!((maxed_speed.cruise_accel - 0.125).abs() < 1e-6);
+    assert!(
+        maxed_speed.cruise_accel * maxed_speed.sprint_mult <= 0.195 + 1e-6,
+        "compound sprint accel {} exceeded 0.195",
+        maxed_speed.cruise_accel * maxed_speed.sprint_mult
+    );
+    assert!((maxed_speed.sprint_mult - (0.195 / 0.125)).abs() < 1e-5);
+}
+
+#[test]
+fn player_stats_zero_weights_match_v3_physics_and_flag_off_ignores_weights() {
+    // Flag OFF ignores set_team_stat_weights completely
+    let mut cfg_off = StadiumConfig::classic();
+    cfg_off.stamina_kick_enabled = true;
+    cfg_off.player_stats_enabled = false;
+    let mut s_ref = GameState::with_config(42, 2, cfg_off);
+    let mut s_ignored = GameState::with_config(42, 2, cfg_off);
+    s_ignored.set_team_stat_weights(
+        Team::Red,
+        &[
+            StatWeights {
+                cruise: -0.4,
+                sprint: 0.4,
+                kick: 1.0,
+                stamina: -0.4,
+                regen: -0.6,
+            },
+            StatWeights::default(),
+        ],
+    );
+    for tick in 0..80 {
+        let inp = [
+            PlayerInput::with_kick_power(
+                PlayerInput::RIGHT | PlayerInput::SPRINT | if tick == 30 { PlayerInput::KICK } else { 0 },
+                PlayerInput::KICK_POWER_POWER,
+            ),
+            PlayerInput(PlayerInput::UP),
+            PlayerInput(PlayerInput::LEFT),
+            PlayerInput::default(),
+        ];
+        s_ref.step(&inp);
+        s_ignored.step(&inp);
+    }
+    assert_eq!(s_ref.state_hash(), s_ignored.state_hash());
+
+    // Flag ON with 0.0 weights produces identical positions/velocities/stamina to v3
+    let mut cfg_on = StadiumConfig::classic();
+    cfg_on.player_stats_enabled = true; // implies stamina_kick_enabled = true
+    let mut s_zero = GameState::with_config(42, 2, cfg_on);
+    assert!(s_zero.config.stamina_kick_enabled);
+    let mut s_v3 = GameState::with_config(42, 2, cfg_off);
+    for tick in 0..80 {
+        let inp = [
+            PlayerInput::with_kick_power(
+                PlayerInput::RIGHT | PlayerInput::SPRINT | if tick == 30 { PlayerInput::KICK } else { 0 },
+                PlayerInput::KICK_POWER_MEDIUM,
+            ),
+            PlayerInput(PlayerInput::DOWN),
+            PlayerInput(PlayerInput::LEFT | PlayerInput::SPRINT),
+            PlayerInput::default(),
+        ];
+        s_zero.step(&inp);
+        s_v3.step(&inp);
+    }
+    assert_eq!(s_zero.ball.pos, s_v3.ball.pos);
+    assert_eq!(s_zero.ball.vel, s_v3.ball.vel);
+    for i in 0..4 {
+        assert_eq!(s_zero.players[i].pos, s_v3.players[i].pos);
+        assert_eq!(s_zero.players[i].vel, s_v3.players[i].vel);
+        assert_eq!(s_zero.stamina[i], s_v3.stamina[i]);
+    }
+}
+
+#[test]
+fn player_stats_archetypes_differentiate_physics_and_roundtrip_hxb2() {
+    let mut cfg = StadiumConfig::classic();
+    cfg.player_stats_enabled = true;
+    let mut s = GameState::with_config(7, 2, cfg);
+
+    let striker = StatWeights {
+        cruise: -0.40,
+        sprint: 0.40,
+        kick: 1.00,
+        stamina: -0.40,
+        regen: -0.60,
+    };
+    let presser = StatWeights {
+        cruise: 0.80,
+        sprint: -0.60,
+        kick: -0.60,
+        stamina: 0.20,
+        regen: 0.20,
+    };
+    let marathon = StatWeights {
+        cruise: -0.50,
+        sprint: -0.50,
+        kick: 0.00,
+        stamina: 1.00,
+        regen: 0.00,
+    };
+    let gk = StatWeights {
+        cruise: -0.50,
+        sprint: 0.30,
+        kick: 0.20,
+        stamina: -0.60,
+        regen: 0.60,
+    };
+    s.set_team_stat_weights(Team::Red, &[striker, presser]);
+    s.set_team_stat_weights(Team::Blue, &[marathon, gk]);
+
+    // Check initial stamina pools reflect custom max_stamina (including > 1.0)
+    assert!((s.stamina[0] - 0.92).abs() < 1e-5);
+    assert!((s.stamina[2] - 1.25).abs() < 1e-5);
+    assert!((s.stamina[3] - 0.88).abs() < 1e-5);
+
+    // High-press engine (slot 1) accelerates faster while jogging than Target Striker (slot 0)
+    s.phase = GamePhase::Playing;
+    for _ in 0..20 {
+        s.step(&[
+            PlayerInput(PlayerInput::RIGHT),
+            PlayerInput(PlayerInput::RIGHT),
+            PlayerInput(PlayerInput::NONE),
+            PlayerInput(PlayerInput::NONE),
+        ]);
+    }
+    assert!(
+        s.players[1].vel.x > s.players[0].vel.x * 1.2,
+        "presser ({}) should out-jog striker ({})",
+        s.players[1].vel.x,
+        s.players[0].vel.x
+    );
+
+    // HXB2 snapshot round-trips stamina > 1.0 (1.25) losslessly
+    let snap = s.to_bytes();
+    let mut restored = GameState::with_config(7, 2, cfg);
+    restored.set_team_stat_weights(Team::Red, &[striker, presser]);
+    restored.set_team_stat_weights(Team::Blue, &[marathon, gk]);
+    restored.load_bytes(&snap).unwrap();
+    assert_eq!(restored.stamina[2], s.stamina[2]);
+    assert!(restored.stamina[2] > 1.20);
+    assert_eq!(restored.state_hash(), s.state_hash());
+
+    // Striker (7.2 kick) blasts ball noticeably harder than baseline (5.0 kick)
+    let mut s_kick = GameState::with_config(11, 1, cfg);
+    s_kick.set_team_stat_weights(Team::Red, &[striker]);
+    s_kick.phase = GamePhase::Playing;
+    s_kick.players[0].pos = Vec2::new(-22.0, 0.0);
+    s_kick.ball.pos = Vec2::ZERO;
+    s_kick.step(&[PlayerInput(PlayerInput::KICK), PlayerInput::default()]);
+    assert!(
+        s_kick.ball.vel.x > 6.8,
+        "striker standard kick should exceed 6.8 u/tick, got {}",
+        s_kick.ball.vel.x
+    );
 }

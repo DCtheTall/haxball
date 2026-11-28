@@ -85,6 +85,9 @@ enum Commands {
         /// Enable per-player stamina (sprint/fatigue) and 4-tier variable kick power.
         #[arg(long, default_value_t = false)]
         stamina_kick: bool,
+        /// Enable zero-sum per-player stat customization (automatically enables `--stamina-kick`).
+        #[arg(long, default_value_t = false)]
+        player_stats: bool,
         /// Output path for `.replay.json`.
         #[arg(long, short = 'o')]
         out: PathBuf,
@@ -115,6 +118,9 @@ enum Commands {
         /// Enable per-player stamina (sprint/fatigue) and 4-tier variable kick power.
         #[arg(long, default_value_t = false)]
         stamina_kick: bool,
+        /// Enable zero-sum per-player stat customization (automatically enables `--stamina-kick`).
+        #[arg(long, default_value_t = false)]
+        player_stats: bool,
         /// Directory to save `.replay.json` files (optional).
         #[arg(long)]
         out_dir: Option<PathBuf>,
@@ -187,6 +193,12 @@ enum Commands {
         /// Enable per-player stamina (sprint/fatigue) and 4-tier variable kick power.
         #[arg(long, default_value_t = false)]
         stamina_kick: bool,
+        /// Enable zero-sum per-player stat customization (automatically enables `--stamina-kick`).
+        #[arg(long, default_value_t = false)]
+        player_stats: bool,
+        /// Disable blind scouting so bots can see opponent player attributes (default: blind scouting).
+        #[arg(long, default_value_t = false)]
+        open_stats: bool,
         /// Per-batch reply timeout in milliseconds.
         #[arg(long, default_value_t = 100)]
         timeout_ms: u64,
@@ -251,6 +263,7 @@ fn main() -> Result<(), String> {
             score_limit,
             jitter,
             stamina_kick,
+            player_stats,
             out,
         } => {
             let team_size = validate_team_size(team_size)?;
@@ -265,7 +278,8 @@ fn main() -> Result<(), String> {
                 max_ticks,
                 score_limit,
                 kickoff_jitter,
-                stamina_kick_enabled: stamina_kick,
+                stamina_kick_enabled: stamina_kick || player_stats,
+                player_stats_enabled: player_stats,
                 ..MatchOptions::default()
             };
 
@@ -304,6 +318,7 @@ fn main() -> Result<(), String> {
             score_limit,
             jitter,
             stamina_kick,
+            player_stats,
             out_dir,
             save_replays,
             stats_out,
@@ -351,7 +366,8 @@ fn main() -> Result<(), String> {
                         max_ticks,
                         score_limit,
                         kickoff_jitter,
-                        stamina_kick_enabled: stamina_kick,
+                        stamina_kick_enabled: stamina_kick || player_stats,
+                        player_stats_enabled: player_stats,
                         record_replay: record_replays,
                         ..MatchOptions::default()
                     };
@@ -541,6 +557,8 @@ fn main() -> Result<(), String> {
             score_limit,
             jitter,
             stamina_kick,
+            player_stats,
+            open_stats,
             timeout_ms,
             init_timeout_ms,
             out_dir,
@@ -572,7 +590,9 @@ fn main() -> Result<(), String> {
                 max_ticks,
                 score_limit,
                 kickoff_jitter,
-                stamina_kick_enabled: stamina_kick,
+                stamina_kick_enabled: stamina_kick || player_stats,
+                player_stats_enabled: player_stats,
+                fog_of_stats: !open_stats,
                 keyframe_interval: crate::replay::DEFAULT_KEYFRAME_INTERVAL,
                 record_replays,
                 tick_timeout_ms: timeout_ms,
@@ -971,6 +991,8 @@ mod tests {
             score_limit: Some(3),
             kickoff_jitter: 8.0,
             stamina_kick_enabled: false,
+            player_stats_enabled: false,
+            fog_of_stats: true,
             keyframe_interval: 60,
             record_replays: true,
             tick_timeout_ms: 500,
@@ -1006,6 +1028,8 @@ mod tests {
             score_limit: Some(3),
             kickoff_jitter: 0.0,
             stamina_kick_enabled: false,
+            player_stats_enabled: false,
+            fog_of_stats: true,
             keyframe_interval: 20,
             record_replays: true,
             tick_timeout_ms: 5,
@@ -1054,6 +1078,8 @@ mod tests {
             score_limit: Some(3),
             kickoff_jitter: 0.0,
             stamina_kick_enabled: true,
+            player_stats_enabled: false,
+            fog_of_stats: true,
             keyframe_interval: 60,
             record_replays: true,
             tick_timeout_ms: 500,
@@ -1065,6 +1091,81 @@ mod tests {
         assert_eq!(outcomes[0].telemetry.blue_faults, 0);
         let ipc_replay = outcomes[0].replay.as_ref().unwrap();
         assert!(ipc_replay.metadata.stamina_kick_enabled);
+        assert!(!ipc_replay.metadata.player_stats_enabled);
+        assert!(ipc_replay.metadata.player_stat_weights.is_none());
         verify_replay(ipc_replay).unwrap();
+    }
+
+    #[test]
+    fn player_stats_ipc_roster_fog_and_verify_roundtrip() {
+        // Custom bot submits a 2-player zero-sum roster and asserts blind scouting (fog_of_stats=true):
+        // own players include `attributes`, opponents do NOT include `attributes`.
+        let custom_bot = r#"python3 -c "import sys, json
+team = 0
+for line in sys.stdin:
+    m = json.loads(line)
+    t = m['type']
+    if t == 'init':
+        team = m['team']
+        assert m.get('playerStatsEnabled') is True
+        assert m.get('fogOfStats') is True
+        roster = [
+            {'cruise': -0.4, 'sprint': 0.4, 'kick': 1.0, 'stamina': -0.4, 'regen': -0.6},
+            {'cruise': 0.8, 'sprint': -0.6, 'kick': -0.6, 'stamina': 0.2, 'regen': 0.2},
+        ]
+        print(json.dumps({'type': 'ready', 'teamName': 'CustomRosterFC', 'roster': roster}), flush=True)
+    elif t == 'step_batch':
+        actions = []
+        for st in m['states']:
+            for p in st['players']:
+                if p['team'] == team:
+                    assert 'attributes' in p and 'maxStamina' in p
+                else:
+                    assert 'attributes' not in p and 'maxStamina' not in p
+            actions.append({'matchId': st['matchId'], 'inputs': [8 | 32, 8]})
+        print(json.dumps({'type': 'act_batch', 'batchSeq': m['batchSeq'], 'actions': actions}), flush=True)
+    elif t == 'shutdown':
+        break
+""#;
+        let legacy_script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bots/python/chaser_bot.py");
+        let legacy_cmd = format!("python3 \"{}\"", legacy_script.display());
+
+        let ipc_opts = BatchedIpcOptions {
+            seeds: vec![77],
+            batch_size: 1,
+            team_size: 2,
+            preset: "big".to_string(),
+            max_ticks: Some(90),
+            score_limit: Some(3),
+            kickoff_jitter: 0.0,
+            stamina_kick_enabled: false, // automatically enabled by player_stats_enabled
+            player_stats_enabled: true,
+            fog_of_stats: true,
+            keyframe_interval: 30,
+            record_replays: true,
+            tick_timeout_ms: 500,
+            init_timeout_ms: 5000,
+        };
+
+        let (red_name, blue_name, outcomes) =
+            run_batched_ipc_matches(custom_bot, &legacy_cmd, &ipc_opts).unwrap();
+        assert_eq!(red_name, "CustomRosterFC");
+        assert_eq!(blue_name, "PythonChaserBot");
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].telemetry.red_faults, 0);
+        assert_eq!(outcomes[0].telemetry.blue_faults, 0);
+
+        let replay = outcomes[0].replay.as_ref().unwrap();
+        assert!(replay.metadata.stamina_kick_enabled);
+        assert!(replay.metadata.player_stats_enabled);
+        let weights = replay.metadata.player_stat_weights.as_ref().unwrap();
+        assert_eq!(weights.len(), 4);
+        assert!((weights[0].kick - 1.0).abs() < 1e-5);
+        assert!((weights[1].cruise - 0.8).abs() < 1e-5);
+        // Legacy Blue bot omitted `roster` -> defaulted to 0.0 weights
+        assert_eq!(weights[2].kick, 0.0);
+        assert_eq!(weights[3].cruise, 0.0);
+        verify_replay(replay).unwrap();
     }
 }

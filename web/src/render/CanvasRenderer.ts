@@ -404,7 +404,8 @@ export class CanvasRenderer {
 
       // Per-player stamina bar when Stamina & Variable Kick mode is enabled
       if (snapshot.staminaKickEnabled) {
-        const st = Math.max(0, Math.min(1, p.stamina ?? 1));
+        const maxSt = p.maxStamina ?? 1;
+        const st = Math.max(0, Math.min(1, (p.stamina ?? maxSt) / Math.max(1e-6, maxSt)));
         const barW = p.radius * 2;
         const barH = 3.5;
         const bx = p.x - barW * 0.5;
@@ -480,7 +481,11 @@ export class CanvasRenderer {
       let rIdx = 0;
       let bIdx = 0;
       for (const p of snapshot.players) {
-        const pct = `${Math.round(Math.max(0, Math.min(1, p.stamina ?? 1)) * 100)}%`;
+        const maxSt = p.maxStamina ?? 1;
+        const ratio = Math.max(0, Math.min(1, (p.stamina ?? maxSt) / Math.max(1e-6, maxSt)));
+        const pct = snapshot.playerStatsEnabled
+          ? `${Math.round(ratio * 100)}%(${Math.round(maxSt * 100)})`
+          : `${Math.round(ratio * 100)}%`;
         if (p.team === 0) {
           redSt.push(`#${++rIdx} ${pct}`);
         } else {

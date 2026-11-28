@@ -14,5 +14,5 @@ pub use stadium::{StadiumConfig, StadiumGeometry};
 pub use state::GameState;
 pub use types::{
     collision_flags, ArcGeometry, Disk, EntityObservation, GamePhase, ObservationSnapshot, Plane,
-    PlayerInput, PlayerObservation, Segment, Team, MAX_PLAYERS,
+    PlayerAttributes, PlayerInput, PlayerObservation, Segment, StatWeights, Team, MAX_PLAYERS,
 };

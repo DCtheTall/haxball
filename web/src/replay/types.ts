@@ -1,4 +1,4 @@
-import type { StadiumPreset } from '../engine/types';
+import type { StadiumPreset, StatWeights } from '../engine/types';
 
 export const REPLAY_FORMAT_VERSION = 1;
 
@@ -22,6 +22,8 @@ export interface ReplayMetadata {
   scoreLimit: number;
   kickoffJitter?: number;
   staminaKickEnabled?: boolean;
+  playerStatsEnabled?: boolean;
+  playerStatWeights?: StatWeights[];
   redTeam: string;
   blueTeam: string;
   finalScore: [number, number];

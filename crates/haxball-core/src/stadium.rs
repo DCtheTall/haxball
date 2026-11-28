@@ -72,6 +72,12 @@ pub struct StadiumConfig {
     pub kick_power_mults: [f32; 4],
     /// Stamina cost deducted on ball kick contact indexed by 2-bit tier: `[Standard, Soft, Medium, Power]`.
     pub kick_stamina_costs: [f32; 4],
+
+    // Zero-sum player stat customization (opt-in via `player_stats_enabled`; implies `stamina_kick_enabled`)
+    /// Feature flag enabling pre-match zero-sum per-player stat customization.
+    pub player_stats_enabled: bool,
+    /// When true (default), bots only see their own controlled players' custom attributes.
+    pub fog_of_stats: bool,
 }
 
 impl StadiumConfig {
@@ -120,6 +126,9 @@ impl StadiumConfig {
             goal_stamina_recovery: 0.40,
             kick_power_mults: [1.0, 0.40, 0.70, 1.30],
             kick_stamina_costs: [0.12, 0.04, 0.08, 0.22],
+
+            player_stats_enabled: false,
+            fog_of_stats: true,
         }
     }
 

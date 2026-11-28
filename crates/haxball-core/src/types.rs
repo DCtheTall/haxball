@@ -260,6 +260,140 @@ pub struct EntityObservation {
     pub radius: f32,
 }
 
+/// Normalized zero-sum player stat weights in `[-1.0, +1.0]^5`.
+///
+/// Positive weights buff an attribute above baseline; negative weights trade off
+/// an equal amount elsewhere so `cruise + sprint + kick + stamina + regen == 0.0`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StatWeights {
+    pub cruise: f32,
+    pub sprint: f32,
+    pub kick: f32,
+    pub stamina: f32,
+    pub regen: f32,
+}
+
+/// Validated per-player physical attributes derived from `StatWeights`.
+///
+/// Scaled proportionally to the engine's `0.0..=1.0` stamina model so `0.0` weights
+/// match baseline `--stamina-kick` (`tournament_v3`) physics bit-for-bit.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerAttributes {
+    pub cruise_accel: f32,
+    pub sprint_mult: f32,
+    pub max_kick_strength: f32,
+    pub max_stamina: f32,
+    pub stamina_regen_max: f32,
+}
+
+impl Default for PlayerAttributes {
+    fn default() -> Self {
+        Self {
+            cruise_accel: 0.100,
+            sprint_mult: 1.35,
+            max_kick_strength: 5.0,
+            max_stamina: 1.0,
+            stamina_regen_max: 0.0055,
+        }
+    }
+}
+
+impl StatWeights {
+    /// Compound sprint acceleration product ceiling (`0.195` => max sprint speed `4.68 u/tick`).
+    pub const MAX_COMPOUND_SPRINT_ACCEL: f32 = 0.195;
+
+    /// Deterministically sanitizes non-finite values, clamps to `[-1.0, 1.0]`, and
+    /// projects onto the zero-sum hyperplane (`sum == 0.0` within `1e-4`).
+    pub fn normalized(self) -> Self {
+        let mut w = [
+            if self.cruise.is_finite() {
+                self.cruise.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.sprint.is_finite() {
+                self.sprint.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.kick.is_finite() {
+                self.kick.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.stamina.is_finite() {
+                self.stamina.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.regen.is_finite() {
+                self.regen.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+        ];
+
+        // Exact water-filling projection onto {w in [-1, 1]^5 : sum(w) == 0}.
+        for _ in 0..5 {
+            let sum: f32 = w.iter().sum();
+            if sum.abs() <= 1e-4 {
+                break;
+            }
+            let active_count = w
+                .iter()
+                .filter(|&&v| (sum > 0.0 && v > -1.0) || (sum < 0.0 && v < 1.0))
+                .count();
+            if active_count == 0 {
+                break;
+            }
+            let delta = sum / (active_count as f32);
+            for val in &mut w {
+                if (sum > 0.0 && *val > -1.0) || (sum < 0.0 && *val < 1.0) {
+                    *val = (*val - delta).clamp(-1.0, 1.0);
+                }
+            }
+        }
+
+        Self {
+            cruise: w[0],
+            sprint: w[1],
+            kick: w[2],
+            stamina: w[3],
+            regen: w[4],
+        }
+    }
+
+    /// Maps normalized zero-sum weights piecewise-linearly to validated `PlayerAttributes`,
+    /// enforcing the compound sprint velocity safety clamp (`cruise_accel * sprint_mult <= 0.195`).
+    pub fn to_validated_attributes(self) -> PlayerAttributes {
+        let n = self.normalized();
+        let map_piecewise = |weight: f32, min: f32, base: f32, max: f32| -> f32 {
+            if weight >= 0.0 {
+                base + weight * (max - base)
+            } else {
+                base + weight * (base - min)
+            }
+        };
+
+        let cruise_accel = map_piecewise(n.cruise, 0.080, 0.100, 0.125);
+        let mut sprint_mult = map_piecewise(n.sprint, 1.20, 1.35, 1.60);
+
+        if cruise_accel * sprint_mult > Self::MAX_COMPOUND_SPRINT_ACCEL {
+            sprint_mult = (Self::MAX_COMPOUND_SPRINT_ACCEL / cruise_accel).max(1.20);
+        }
+
+        PlayerAttributes {
+            cruise_accel,
+            sprint_mult,
+            max_kick_strength: map_piecewise(n.kick, 4.0, 5.0, 7.2),
+            max_stamina: map_piecewise(n.stamina, 0.80, 1.00, 1.25),
+            stamina_regen_max: map_piecewise(n.regen, 0.0040, 0.0055, 0.0085),
+        }
+    }
+}
+
 /// Read-only observation of a player.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerObservation {
@@ -273,12 +407,16 @@ pub struct PlayerObservation {
     pub is_kicking: bool,
     pub kick_cooldown: u8,
     pub kick_flash: u8,
-    /// Normalized stamina in `0.0..=1.0` (always `1.0` when `stamina_kick_enabled` is false).
+    /// Current stamina in `0.0..=max_stamina` (always `1.0` when `stamina_kick_enabled` is false).
     pub stamina: f32,
+    /// Player's stamina pool capacity (`1.0` unless `player_stats_enabled` is true).
+    pub max_stamina: f32,
     /// Last executed kick power tier (`0..=3`: Standard, Soft, Medium, Power).
     pub last_kick_power: u8,
     /// Visual stamina activity state (`0` = normal, `1` = sprinting, `2` = jog-recovering, `3` = idle-recovering).
     pub stamina_state: u8,
+    /// Validated per-player attributes (baseline defaults when `player_stats_enabled` is false).
+    pub attributes: PlayerAttributes,
 }
 
 /// Sanitized read-only state snapshot exposed to bots, RL environments, and renderers.

@@ -181,6 +181,13 @@ export class PlaygroundView {
             </label>
           </div>
 
+          <div class="control-row">
+            <label class="toggle-row">
+              <input type="checkbox" id="toggle-player-stats" />
+              <span>Player Stat Customization</span>
+            </label>
+          </div>
+
           <div class="sliders-list" id="sliders-list"></div>
 
           <div class="panel-footer">
@@ -251,17 +258,39 @@ export class PlaygroundView {
     });
 
     const staminaCheckbox = this.root.querySelector<HTMLInputElement>('#toggle-stamina-kick')!;
+    const statsCheckbox = this.root.querySelector<HTMLInputElement>('#toggle-player-stats')!;
     staminaCheckbox.addEventListener('change', () => {
       if (this.engine && this.config) {
         const next: PhysicsConfig = {
           ...this.config,
           staminaKickEnabled: staminaCheckbox.checked,
+          playerStatsEnabled: staminaCheckbox.checked
+            ? Boolean(this.config.playerStatsEnabled)
+            : false,
         };
         this.engine.updatePhysicsConfig(next);
         this.config = next;
+        statsCheckbox.checked = Boolean(next.playerStatsEnabled);
         this.renderCurrentFrame();
       }
       staminaCheckbox.blur();
+    });
+
+    statsCheckbox.addEventListener('change', () => {
+      if (this.engine && this.config) {
+        const next: PhysicsConfig = {
+          ...this.config,
+          playerStatsEnabled: statsCheckbox.checked,
+          staminaKickEnabled: statsCheckbox.checked
+            ? true
+            : Boolean(this.config.staminaKickEnabled),
+        };
+        this.engine.updatePhysicsConfig(next);
+        this.config = next;
+        staminaCheckbox.checked = Boolean(next.staminaKickEnabled);
+        this.renderCurrentFrame();
+      }
+      statsCheckbox.blur();
     });
 
     const presetSelect = this.root.querySelector<HTMLSelectElement>('#select-preset')!;
@@ -329,6 +358,7 @@ export class PlaygroundView {
         playerRadius: prevCustomConfig.playerRadius,
         ballRadius: prevCustomConfig.ballRadius,
         staminaKickEnabled: prevCustomConfig.staminaKickEnabled ?? false,
+        playerStatsEnabled: prevCustomConfig.playerStatsEnabled ?? false,
       };
       this.engine.updatePhysicsConfig(merged);
       this.config = merged;
@@ -363,6 +393,10 @@ export class PlaygroundView {
     const staminaCheckbox = this.root.querySelector<HTMLInputElement>('#toggle-stamina-kick');
     if (staminaCheckbox) {
       staminaCheckbox.checked = Boolean(this.config.staminaKickEnabled);
+    }
+    const statsCheckbox = this.root.querySelector<HTMLInputElement>('#toggle-player-stats');
+    if (statsCheckbox) {
+      statsCheckbox.checked = Boolean(this.config.playerStatsEnabled);
     }
   }
 

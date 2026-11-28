@@ -8,7 +8,8 @@ use std::process::{Command, Stdio};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use haxball_core::{
-    GamePhase, GameState, ObservationSnapshot, PlayerInput, StadiumConfig, Team, MAX_PLAYERS,
+    GamePhase, GameState, ObservationSnapshot, PlayerInput, StadiumConfig, StatWeights, Team,
+    MAX_PLAYERS,
 };
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, StrokeDash, Transform};
 
@@ -446,7 +447,7 @@ pub fn render_frame(
             if let Some(r) = Rect::from_xywh(bx, by, bar_w, bar_h) {
                 pixmap.fill_rect(r, &bg, xf, None);
             }
-            let st = p.stamina.clamp(0.0, 1.0);
+            let st = (p.stamina / p.max_stamina.max(1e-6)).clamp(0.0, 1.0);
             if st > 0.01 {
                 let st_col = if st > 0.5 {
                     Color::from_rgba8(34, 197, 94, 240)
@@ -530,9 +531,17 @@ pub fn export_replay_to_mp4(
     cfg.match_duration_ticks = replay.metadata.match_duration_ticks;
     cfg.score_limit = replay.metadata.score_limit;
     cfg.kickoff_jitter = sanitize_jitter(replay.metadata.kickoff_jitter);
-    cfg.stamina_kick_enabled = replay.metadata.stamina_kick_enabled;
+    cfg.player_stats_enabled = replay.metadata.player_stats_enabled;
+    cfg.stamina_kick_enabled =
+        replay.metadata.stamina_kick_enabled || replay.metadata.player_stats_enabled;
 
     let mut state = GameState::with_config(replay.metadata.seed, replay.metadata.team_size, cfg);
+    if cfg.player_stats_enabled {
+        if let Some(ref weights) = replay.metadata.player_stat_weights {
+            let core_weights: Vec<StatWeights> = weights.iter().copied().map(Into::into).collect();
+            state.set_player_stat_weights(&core_weights);
+        }
+    }
     let mut pixmap =
         Pixmap::new(width, height).ok_or_else(|| "failed to allocate render pixmap".to_string())?;
     let mut trail: VecDeque<(f32, f32)> = VecDeque::with_capacity(MAX_TRAIL_POINTS + 1);

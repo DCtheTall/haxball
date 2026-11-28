@@ -1,5 +1,11 @@
 import initWasm, { WasmGameEngine } from '../wasm-pkg/haxball_wasm.js';
-import type { GameStateSnapshot, PhysicsConfig, StadiumPreset, TeamSize } from './types';
+import type {
+  GameStateSnapshot,
+  PhysicsConfig,
+  StadiumPreset,
+  StatWeights,
+  TeamSize,
+} from './types';
 
 let wasmInitPromise: Promise<unknown> | null = null;
 
@@ -60,6 +66,10 @@ export class HaxBallEngine {
 
   updatePhysicsConfig(config: PhysicsConfig): void {
     this.inner.update_physics_config(config);
+  }
+
+  setPlayerStatWeights(weights: StatWeights[]): void {
+    this.inner.set_player_stat_weights(weights);
   }
 
   saveState(): Uint8Array {

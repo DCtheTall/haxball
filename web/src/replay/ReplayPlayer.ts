@@ -123,20 +123,29 @@ export class ReplayPlayer {
     this.stride = teamSize * 2;
   }
 
-  static async create(replay: ReplayFile): Promise<ReplayPlayer> {
-    const { rawInputs, keyframes, preset, teamSize } = validateAndDecodeReplay(replay);
-    const engine = await HaxBallEngine.create(replay.metadata.seed, teamSize, preset);
-
-    // Sync match duration, score limit, and kickoff jitter so Wasm matches the Rust CLI's exact rules
+  private static applyReplayMetadataToEngine(engine: HaxBallEngine, replay: ReplayFile): void {
     const cfg = engine.getPhysicsConfig();
     cfg.matchDurationTicks = replay.metadata.matchDurationTicks;
     cfg.scoreLimit = replay.metadata.scoreLimit;
     cfg.kickoffJitter = replay.metadata.kickoffJitter ?? 0;
-    cfg.staminaKickEnabled = replay.metadata.staminaKickEnabled ?? false;
+    cfg.playerStatsEnabled = replay.metadata.playerStatsEnabled ?? false;
+    cfg.staminaKickEnabled =
+      Boolean(replay.metadata.staminaKickEnabled) || Boolean(replay.metadata.playerStatsEnabled);
     engine.updatePhysicsConfig(cfg);
+    if (cfg.playerStatsEnabled && replay.metadata.playerStatWeights) {
+      engine.setPlayerStatWeights(replay.metadata.playerStatWeights);
+    }
     if (cfg.kickoffJitter > 0) {
       engine.resetKickoff();
     }
+  }
+
+  static async create(replay: ReplayFile): Promise<ReplayPlayer> {
+    const { rawInputs, keyframes, preset, teamSize } = validateAndDecodeReplay(replay);
+    const engine = await HaxBallEngine.create(replay.metadata.seed, teamSize, preset);
+
+    // Sync match duration, score limit, kickoff jitter, stamina, and player stat weights so Wasm matches Rust CLI
+    ReplayPlayer.applyReplayMetadataToEngine(engine, replay);
 
     return new ReplayPlayer(replay, engine, rawInputs, keyframes, preset, teamSize);
   }
@@ -188,15 +197,7 @@ export class ReplayPlayer {
       this.currentTick = kf.tick;
     } else {
       this.engine.reset(this.replay.metadata.seed, this.teamSize, this.preset);
-      const cfg = this.engine.getPhysicsConfig();
-      cfg.matchDurationTicks = this.replay.metadata.matchDurationTicks;
-      cfg.scoreLimit = this.replay.metadata.scoreLimit;
-      cfg.kickoffJitter = this.replay.metadata.kickoffJitter ?? 0;
-      cfg.staminaKickEnabled = this.replay.metadata.staminaKickEnabled ?? false;
-      this.engine.updatePhysicsConfig(cfg);
-      if (cfg.kickoffJitter > 0) {
-        this.engine.resetKickoff();
-      }
+      ReplayPlayer.applyReplayMetadataToEngine(this.engine, this.replay);
       this.currentTick = 0;
     }
 
@@ -213,15 +214,7 @@ export class ReplayPlayer {
   verifyFinalHash(): { matches: boolean; actualHash: string; expectedHash: string } {
     const savedTick = this.currentTick;
     this.engine.reset(this.replay.metadata.seed, this.teamSize, this.preset);
-    const cfg = this.engine.getPhysicsConfig();
-    cfg.matchDurationTicks = this.replay.metadata.matchDurationTicks;
-    cfg.scoreLimit = this.replay.metadata.scoreLimit;
-    cfg.kickoffJitter = this.replay.metadata.kickoffJitter ?? 0;
-    cfg.staminaKickEnabled = this.replay.metadata.staminaKickEnabled ?? false;
-    this.engine.updatePhysicsConfig(cfg);
-    if (cfg.kickoffJitter > 0) {
-      this.engine.resetKickoff();
-    }
+    ReplayPlayer.applyReplayMetadataToEngine(this.engine, this.replay);
     if (this.totalTicks > 0) {
       this.engine.stepMany(this.rawInputs, this.totalTicks);
     }

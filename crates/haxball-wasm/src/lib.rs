@@ -1,8 +1,60 @@
 //! WebAssembly (`wasm-bindgen`) bindings for `haxball-core`.
 
-use haxball_core::{GamePhase, GameState, PlayerInput, StadiumConfig, Team, MAX_PLAYERS};
+use haxball_core::{
+    GamePhase, GameState, PlayerAttributes, PlayerInput, StadiumConfig, StatWeights, Team,
+    MAX_PLAYERS,
+};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Default)]
+#[serde(rename_all = "camelCase")]
+struct JsStatWeights {
+    #[serde(default)]
+    cruise: f32,
+    #[serde(default)]
+    sprint: f32,
+    #[serde(default)]
+    kick: f32,
+    #[serde(default)]
+    stamina: f32,
+    #[serde(default)]
+    regen: f32,
+}
+
+impl From<JsStatWeights> for StatWeights {
+    fn from(w: JsStatWeights) -> Self {
+        Self {
+            cruise: w.cruise,
+            sprint: w.sprint,
+            kick: w.kick,
+            stamina: w.stamina,
+            regen: w.regen,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsPlayerAttributes {
+    cruise_accel: f32,
+    sprint_mult: f32,
+    max_kick_strength: f32,
+    max_stamina: f32,
+    stamina_regen_max: f32,
+}
+
+impl From<PlayerAttributes> for JsPlayerAttributes {
+    fn from(a: PlayerAttributes) -> Self {
+        Self {
+            cruise_accel: a.cruise_accel,
+            sprint_mult: a.sprint_mult,
+            max_kick_strength: a.max_kick_strength,
+            max_stamina: a.max_stamina,
+            stamina_regen_max: a.stamina_regen_max,
+        }
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,8 +80,10 @@ struct JsPlayerObservation {
     kick_cooldown: u8,
     kick_flash: u8,
     stamina: f32,
+    max_stamina: f32,
     last_kick_power: u8,
     stamina_state: u8,
+    attributes: JsPlayerAttributes,
 }
 
 #[derive(Serialize)]
@@ -53,6 +107,7 @@ struct JsGameStateSnapshot {
     phase: &'static str,
     scores: [u8; 2],
     stamina_kick_enabled: bool,
+    player_stats_enabled: bool,
     pitch: JsPitchInfo,
     ball: JsEntityObservation,
     players: Vec<JsPlayerObservation>,
@@ -68,6 +123,7 @@ fn default_min_fatigue_kick() -> f32 { StadiumConfig::classic().min_fatigue_kick
 fn default_goal_stamina_recovery() -> f32 { StadiumConfig::classic().goal_stamina_recovery }
 fn default_kick_power_mults() -> [f32; 4] { StadiumConfig::classic().kick_power_mults }
 fn default_kick_stamina_costs() -> [f32; 4] { StadiumConfig::classic().kick_stamina_costs }
+fn default_fog_of_stats() -> bool { true }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,6 +178,10 @@ pub struct JsPhysicsConfig {
     pub kick_power_mults: [f32; 4],
     #[serde(default = "default_kick_stamina_costs")]
     pub kick_stamina_costs: [f32; 4],
+    #[serde(default)]
+    pub player_stats_enabled: bool,
+    #[serde(default = "default_fog_of_stats")]
+    pub fog_of_stats: bool,
 }
 
 impl From<StadiumConfig> for JsPhysicsConfig {
@@ -165,6 +225,8 @@ impl From<StadiumConfig> for JsPhysicsConfig {
             goal_stamina_recovery: c.goal_stamina_recovery,
             kick_power_mults: c.kick_power_mults,
             kick_stamina_costs: c.kick_stamina_costs,
+            player_stats_enabled: c.player_stats_enabled,
+            fog_of_stats: c.fog_of_stats,
         }
     }
 }
@@ -281,7 +343,7 @@ impl JsPhysicsConfig {
             match_duration_ticks: self.match_duration_ticks,
             score_limit: self.score_limit,
             kickoff_jitter: self.kickoff_jitter,
-            stamina_kick_enabled: self.stamina_kick_enabled,
+            stamina_kick_enabled: self.stamina_kick_enabled || self.player_stats_enabled,
             sprint_accel_mult: self.sprint_accel_mult,
             sprint_drain_per_tick: self.sprint_drain_per_tick,
             move_stamina_delta_per_tick: self.move_stamina_delta_per_tick,
@@ -292,6 +354,8 @@ impl JsPhysicsConfig {
             goal_stamina_recovery: self.goal_stamina_recovery,
             kick_power_mults: self.kick_power_mults,
             kick_stamina_costs: self.kick_stamina_costs,
+            player_stats_enabled: self.player_stats_enabled,
+            fog_of_stats: self.fog_of_stats,
         })
     }
 }
@@ -330,8 +394,22 @@ impl WasmGameEngine {
 
     /// Re-initializes tick 0 kickoff positions using the current `StadiumConfig` (e.g. after setting `kickoff_jitter`).
     pub fn reset_kickoff(&mut self) {
+        let prev_weights = self.state.player_stat_weights;
         self.state =
             GameState::with_config(self.state.seed, self.state.team_size, self.state.config);
+        if self.state.config.player_stats_enabled {
+            let active = self.state.active_players;
+            self.state.set_player_stat_weights(&prev_weights[..active]);
+        }
+    }
+
+    /// Sets per-player zero-sum stat weights (`StatWeights[]`, length `active_players`).
+    pub fn set_player_stat_weights(&mut self, weights_js: JsValue) -> Result<(), JsValue> {
+        let parsed: Vec<JsStatWeights> = serde_wasm_bindgen::from_value(weights_js)
+            .map_err(|e| JsValue::from_str(&format!("invalid stat weights: {e}")))?;
+        let core_weights: Vec<StatWeights> = parsed.into_iter().map(Into::into).collect();
+        self.state.set_player_stat_weights(&core_weights);
+        Ok(())
     }
 
     /// Returns the number of active players (`2` for 1v1, `4` for 2v2).
@@ -392,8 +470,10 @@ impl WasmGameEngine {
                 kick_cooldown: p.kick_cooldown,
                 kick_flash: p.kick_flash,
                 stamina: p.stamina,
+                max_stamina: p.max_stamina,
                 last_kick_power: p.last_kick_power,
                 stamina_state: p.stamina_state,
+                attributes: JsPlayerAttributes::from(p.attributes),
             })
             .collect();
 
@@ -403,6 +483,7 @@ impl WasmGameEngine {
             phase: phase_str(obs.phase),
             scores: obs.scores,
             stamina_kick_enabled: self.state.config.stamina_kick_enabled,
+            player_stats_enabled: self.state.config.player_stats_enabled,
             pitch: JsPitchInfo {
                 width: obs.pitch_half_width * 2.0,
                 height: obs.pitch_half_height * 2.0,

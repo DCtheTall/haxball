@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use haxball_core::{
-    EntityObservation, GamePhase, GameState, ObservationSnapshot, PlayerInput, PlayerObservation,
-    StadiumConfig, Team, MAX_PLAYERS,
+    EntityObservation, GamePhase, GameState, ObservationSnapshot, PlayerAttributes, PlayerInput,
+    PlayerObservation, StadiumConfig, StatWeights, Team, MAX_PLAYERS,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use crate::bot::{create_bot, TeamController};
 use crate::replay::{
     sanitize_jitter, GoalEvent, MatchOutcome, MatchTelemetry, ReplayFile, ReplayKeyframe,
-    ReplayMetadata, TelemetryAccumulator, REPLAY_FORMAT_VERSION,
+    ReplayMetadata, ReplayPlayerAttributes, ReplayStatWeights, TelemetryAccumulator,
+    REPLAY_FORMAT_VERSION,
 };
 
 const MAX_STDERR_LINES: usize = 20;
@@ -42,6 +43,10 @@ pub struct IpcPlayer {
     pub kick_cooldown: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamina: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_stamina: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<ReplayPlayerAttributes>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,6 +76,10 @@ fn default_kick_power_mults() -> [f32; 4] {
     StadiumConfig::classic().kick_power_mults
 }
 
+fn default_fog_of_stats() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMessage {
@@ -89,6 +98,10 @@ pub enum HostMessage {
         sprint_accel_mult: f32,
         #[serde(default = "default_kick_power_mults")]
         kick_power_mults: [f32; 4],
+        #[serde(default)]
+        player_stats_enabled: bool,
+        #[serde(default = "default_fog_of_stats")]
+        fog_of_stats: bool,
     },
     #[serde(rename_all = "camelCase")]
     StepBatch {
@@ -106,7 +119,11 @@ pub enum HostMessage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BotMessage {
     #[serde(rename_all = "camelCase")]
-    Ready { team_name: String },
+    Ready {
+        team_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roster: Option<Vec<ReplayStatWeights>>,
+    },
     #[serde(rename_all = "camelCase")]
     ActBatch {
         batch_seq: u64,
@@ -156,20 +173,41 @@ fn snapshot_to_ipc(
     match_id: usize,
     obs: &ObservationSnapshot,
     include_stamina: bool,
+    include_stats: bool,
+    viewer_team: Option<Team>,
+    fog_of_stats: bool,
 ) -> IpcMatchState {
     let players = obs.players[..obs.active_players]
         .iter()
-        .map(|p| IpcPlayer {
-            id: p.id,
-            team: if p.team == Team::Red { 0 } else { 1 },
-            x: p.x,
-            y: p.y,
-            vx: p.vx,
-            vy: p.vy,
-            radius: p.radius,
-            is_kicking: p.is_kicking,
-            kick_cooldown: p.kick_cooldown,
-            stamina: if include_stamina { Some(p.stamina) } else { None },
+        .map(|p| {
+            let show_attrs = include_stats
+                && (!fog_of_stats || viewer_team.is_none() || viewer_team == Some(p.team));
+            IpcPlayer {
+                id: p.id,
+                team: if p.team == Team::Red { 0 } else { 1 },
+                x: p.x,
+                y: p.y,
+                vx: p.vx,
+                vy: p.vy,
+                radius: p.radius,
+                is_kicking: p.is_kicking,
+                kick_cooldown: p.kick_cooldown,
+                stamina: if include_stamina {
+                    Some(p.stamina)
+                } else {
+                    None
+                },
+                max_stamina: if show_attrs {
+                    Some(p.max_stamina)
+                } else {
+                    None
+                },
+                attributes: if show_attrs {
+                    Some(ReplayPlayerAttributes::from(p.attributes))
+                } else {
+                    None
+                },
+            }
         })
         .collect();
 
@@ -206,12 +244,18 @@ fn ipc_to_snapshot(
         kick_cooldown: 0,
         kick_flash: 0,
         stamina: 1.0,
+        max_stamina: 1.0,
         last_kick_power: 0,
         stamina_state: 0,
+        attributes: PlayerAttributes::default(),
     }; MAX_PLAYERS];
 
     let active_players = (team_size * 2).min(MAX_PLAYERS);
     for (idx, p) in st.players.iter().enumerate().take(active_players) {
+        let attrs = p
+            .attributes
+            .map(PlayerAttributes::from)
+            .unwrap_or_default();
         players[idx] = PlayerObservation {
             id: p.id,
             team: if p.team == 0 { Team::Red } else { Team::Blue },
@@ -224,8 +268,10 @@ fn ipc_to_snapshot(
             kick_cooldown: p.kick_cooldown,
             kick_flash: 0,
             stamina: p.stamina.unwrap_or(1.0),
+            max_stamina: p.max_stamina.unwrap_or(attrs.max_stamina),
             last_kick_power: 0,
             stamina_state: 0,
+            attributes: attrs,
         };
     }
 
@@ -266,6 +312,7 @@ fn ipc_to_snapshot(
 /// Automatically sends `shutdown`, kills, and reaps the child process on `Drop`.
 pub struct BatchedProcessTeam {
     pub team_name: String,
+    pub roster: Vec<StatWeights>,
     child: Child,
     stdin_tx: Option<SyncSender<String>>,
     rx: Receiver<Result<BotMessage, String>>,
@@ -361,6 +408,7 @@ impl BatchedProcessTeam {
 
         let mut proc = Self {
             team_name: parts[0].clone(),
+            roster: vec![StatWeights::default(); team_size],
             child,
             stdin_tx: Some(stdin_tx),
             rx,
@@ -378,13 +426,22 @@ impl BatchedProcessTeam {
             stamina_kick_enabled: cfg.stamina_kick_enabled,
             sprint_accel_mult: cfg.sprint_accel_mult,
             kick_power_mults: cfg.kick_power_mults,
+            player_stats_enabled: cfg.player_stats_enabled,
+            fog_of_stats: cfg.fog_of_stats,
         };
         proc.send_msg(&init_msg)?;
 
         match proc.rx.recv_timeout(init_timeout) {
-            Ok(Ok(BotMessage::Ready { team_name })) => {
+            Ok(Ok(BotMessage::Ready { team_name, roster })) => {
                 if !team_name.trim().is_empty() {
                     proc.team_name = team_name;
+                }
+                if cfg.player_stats_enabled {
+                    if let Some(raw_roster) = roster {
+                        for (slot, w) in raw_roster.into_iter().take(team_size).enumerate() {
+                            proc.roster[slot] = StatWeights::from(w).normalized();
+                        }
+                    }
                 }
                 Ok(proc)
             }
@@ -486,6 +543,8 @@ pub struct BatchedIpcOptions {
     pub score_limit: Option<u8>,
     pub kickoff_jitter: f32,
     pub stamina_kick_enabled: bool,
+    pub player_stats_enabled: bool,
+    pub fog_of_stats: bool,
     pub keyframe_interval: u32,
     pub record_replays: bool,
     pub tick_timeout_ms: u64,
@@ -531,7 +590,9 @@ pub fn run_batched_ipc_matches(
         cfg.score_limit = score_limit;
     }
     cfg.kickoff_jitter = sanitize_jitter(opts.kickoff_jitter);
-    cfg.stamina_kick_enabled = opts.stamina_kick_enabled;
+    cfg.player_stats_enabled = opts.player_stats_enabled;
+    cfg.fog_of_stats = opts.fog_of_stats;
+    cfg.stamina_kick_enabled = opts.stamina_kick_enabled || opts.player_stats_enabled;
 
     let hard_tick_cap = if cfg.match_duration_ticks > 0 {
         cfg.match_duration_ticks
@@ -561,6 +622,8 @@ pub fn run_batched_ipc_matches(
 
     let red_name = red.team_name.clone();
     let blue_name = blue.team_name.clone();
+    let red_roster = red.roster.clone();
+    let blue_roster = blue.roster.clone();
 
     let mut outcomes = Vec::with_capacity(opts.seeds.len());
     let mut batch_seq = 0u64;
@@ -570,7 +633,11 @@ pub fn run_batched_ipc_matches(
             .iter()
             .enumerate()
             .map(|(match_id, &seed)| {
-                let state = GameState::with_config(seed, opts.team_size, cfg);
+                let mut state = GameState::with_config(seed, opts.team_size, cfg);
+                if cfg.player_stats_enabled {
+                    state.set_team_stat_weights(Team::Red, &red_roster);
+                    state.set_team_stat_weights(Team::Blue, &blue_roster);
+                }
                 let mut keyframes = Vec::new();
                 if opts.record_replays {
                     keyframes.push(ReplayKeyframe {
@@ -616,26 +683,67 @@ pub fn run_batched_ipc_matches(
             }
 
             batch_seq += 1;
-            let ipc_states: Vec<IpcMatchState> = active_indices
+            let obs_list: Vec<(usize, ObservationSnapshot)> = active_indices
                 .iter()
-                .map(|&idx| {
-                    snapshot_to_ipc(
-                        slots[idx].match_id,
-                        &slots[idx].state.observe(),
-                        cfg.stamina_kick_enabled,
-                    )
-                })
+                .map(|&idx| (slots[idx].match_id, slots[idx].state.observe()))
                 .collect();
 
-            let msg = HostMessage::StepBatch {
-                batch_seq,
-                states: ipc_states,
-            };
-
-            // Fan out to both team processes concurrently under one shared tick deadline
+            // Fan out to both team processes concurrently under one shared tick deadline.
+            // When player_stats_enabled && fog_of_stats, each team only receives its own attributes.
             let deadline = Instant::now() + tick_timeout;
-            let red_send_ok = red.send_msg(&msg).is_ok();
-            let blue_send_ok = blue.send_msg(&msg).is_ok();
+            let (red_send_ok, blue_send_ok) = if cfg.player_stats_enabled && cfg.fog_of_stats {
+                let red_msg = HostMessage::StepBatch {
+                    batch_seq,
+                    states: obs_list
+                        .iter()
+                        .map(|(mid, obs)| {
+                            snapshot_to_ipc(
+                                *mid,
+                                obs,
+                                cfg.stamina_kick_enabled,
+                                true,
+                                Some(Team::Red),
+                                true,
+                            )
+                        })
+                        .collect(),
+                };
+                let blue_msg = HostMessage::StepBatch {
+                    batch_seq,
+                    states: obs_list
+                        .iter()
+                        .map(|(mid, obs)| {
+                            snapshot_to_ipc(
+                                *mid,
+                                obs,
+                                cfg.stamina_kick_enabled,
+                                true,
+                                Some(Team::Blue),
+                                true,
+                            )
+                        })
+                        .collect(),
+                };
+                (red.send_msg(&red_msg).is_ok(), blue.send_msg(&blue_msg).is_ok())
+            } else {
+                let msg = HostMessage::StepBatch {
+                    batch_seq,
+                    states: obs_list
+                        .iter()
+                        .map(|(mid, obs)| {
+                            snapshot_to_ipc(
+                                *mid,
+                                obs,
+                                cfg.stamina_kick_enabled,
+                                cfg.player_stats_enabled,
+                                None,
+                                false,
+                            )
+                        })
+                        .collect(),
+                };
+                (red.send_msg(&msg).is_ok(), blue.send_msg(&msg).is_ok())
+            };
 
             let red_map = if red_send_ok {
                 red.recv_act_batch_until(batch_seq, deadline).ok()
@@ -754,6 +862,19 @@ pub fn run_batched_ipc_matches(
                         score_limit: cfg.score_limit,
                         kickoff_jitter: cfg.kickoff_jitter,
                         stamina_kick_enabled: cfg.stamina_kick_enabled,
+                        player_stats_enabled: cfg.player_stats_enabled,
+                        player_stat_weights: if cfg.player_stats_enabled {
+                            let active = opts.team_size * 2;
+                            Some(
+                                slot.state.player_stat_weights[..active]
+                                    .iter()
+                                    .copied()
+                                    .map(ReplayStatWeights::from)
+                                    .collect(),
+                            )
+                        } else {
+                            None
+                        },
                         red_team: red_name.clone(),
                         blue_team: blue_name.clone(),
                         final_score: slot.state.scores,
@@ -816,6 +937,8 @@ pub fn serve_builtin_bot_stdio(bot_name: &str) -> Result<(), String> {
                 stamina_kick_enabled,
                 sprint_accel_mult,
                 kick_power_mults,
+                player_stats_enabled,
+                fog_of_stats,
             } => {
                 team = if t == 0 { Team::Red } else { Team::Blue };
                 team_size = ts.clamp(1, MAX_PLAYERS / 2);
@@ -823,13 +946,16 @@ pub fn serve_builtin_bot_stdio(bot_name: &str) -> Result<(), String> {
                 cfg.pitch_half_height = pitch_half_height;
                 cfg.goal_half_height = goal_half_height;
                 cfg.kick_margin = kick_margin;
-                cfg.stamina_kick_enabled = stamina_kick_enabled;
+                cfg.player_stats_enabled = player_stats_enabled;
+                cfg.fog_of_stats = fog_of_stats;
+                cfg.stamina_kick_enabled = stamina_kick_enabled || player_stats_enabled;
                 cfg.sprint_accel_mult = sprint_accel_mult;
                 cfg.kick_power_mults = kick_power_mults;
                 controllers.clear();
 
                 let reply = BotMessage::Ready {
                     team_name: display_name.clone(),
+                    roster: None,
                 };
                 serde_json::to_writer(&mut out, &reply)
                     .map_err(|e| format!("stdout serialize error: {e}"))?;

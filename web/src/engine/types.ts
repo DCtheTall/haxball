@@ -30,6 +30,23 @@ export interface EntityObservation {
   radius: number;
 }
 
+export interface StatWeights {
+  cruise: number; // [-1.0, 1.0]
+  sprint: number; // [-1.0, 1.0]
+  kick: number; // [-1.0, 1.0]
+  stamina: number; // [-1.0, 1.0]
+  regen: number; // [-1.0, 1.0]
+  // Constraint: cruise + sprint + kick + stamina + regen === 0.0
+}
+
+export interface PlayerAttributes {
+  cruiseAccel: number;
+  sprintMult: number;
+  maxKickStrength: number;
+  maxStamina: number;
+  staminaRegenMax: number;
+}
+
 export interface PlayerObservation extends EntityObservation {
   id: number;
   team: 0 | 1;
@@ -37,8 +54,10 @@ export interface PlayerObservation extends EntityObservation {
   kickCooldown: number;
   kickFlash: number;
   stamina: number;
+  maxStamina?: number;
   lastKickPower: number;
   staminaState: number;
+  attributes?: PlayerAttributes;
 }
 
 export interface PitchInfo {
@@ -58,6 +77,7 @@ export interface GameStateSnapshot {
   phase: GamePhase;
   scores: [number, number];
   staminaKickEnabled: boolean;
+  playerStatsEnabled?: boolean;
   pitch: PitchInfo;
   ball: EntityObservation;
   players: PlayerObservation[];
@@ -102,10 +122,14 @@ export interface PhysicsConfig {
   goalStaminaRecovery?: number;
   kickPowerMults?: [number, number, number, number];
   kickStaminaCosts?: [number, number, number, number];
+  playerStatsEnabled?: boolean;
+  fogOfStats?: boolean;
 }
 
 export interface HaxBallTeamController {
   readonly teamName: string;
   init?(teamId: 0 | 1, config: Record<string, unknown>): void;
+  /** Optional: Return one zero-sum StatWeights object per controlled player before tick 0 */
+  configureRoster?(teamId: 0 | 1, teamSize: number): StatWeights[];
   act(state: Readonly<GameStateSnapshot>): Uint8Array;
 }
