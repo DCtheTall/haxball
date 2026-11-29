@@ -51,10 +51,12 @@ haxball/
 │   ├── tournament_v2/     # 8-team FIFA Group Stage + Knockout bots, postmortems & README
 │   ├── tournament_v3/     # 8-team Stamina & Variable Kick Power bots, postmortems & README
 │   ├── tournament_v4/     # 8-team Zero-Sum Player Stats & 16ms 60 FPS bots, postmortems & README
-│   └── tournament_v5/     # 8-team Magnus Curve Shots, Finesse & 6-Stat 60 FPS bots, postmortems & README
+│   ├── tournament_v5/     # 8-team Magnus Curve Shots, Finesse & 6-Stat 60 FPS bots, postmortems & README
+│   └── tournament_v6/     # 6-model Head-to-Head FIFA Championship bots, postmortems & README
 └── scripts/
     ├── run_bracket_round.py  # Reusable single-elimination bracket runner (paired legs + tiebreakers)
-    └── run_v2_matchday.py    # FIFA Group Stage (2-half side-swapped matches) & Knockout runner
+    ├── run_v2_matchday.py    # FIFA Group Stage (2-half side-swapped matches) & Knockout runner
+    └── v6_organizer_tools.py # Tournament v6 schedule, 60 FPS/roster verifier & stat-scrubbing sanitizer
 ```
 
 ---
@@ -279,3 +281,12 @@ Same **7-Matchday FIFA Group Stage + Top-4 Knockout** structure as `v2`–`v4`, 
 - **Semifinalists**: `MagnusScouter05` (`team_05`, Seed #1, `16 pts`, `+17 GD` after adopting the `0.195/7.20` Max-Cap Cannon GK before MD4) & `ChronosMagnusFC` (`team_08`, Seed #2, Triple-Max `0.195`-sprint / `7.20`-kick `R9` roster).
 - **Notable Moment**: Both lower seeds (`#4 TrivelaScatto` and `#3 EnglishBilliardsFC`) swept the Semifinals (`0 / 40` faults) to end `team_08`'s back-to-back dynasty and set up a Final between the only two 180-half `0`-fault Knockout squads.
 - Full 8-team roster, FIFA table, matchday results, all 8 coach postmortems, Magnus curve & 6-stat meta analysis, and 3x-speed highlight MP4s: [`bots/tournament_v5/README.md`](bots/tournament_v5/README.md)
+
+### Tournament v6 — 6-Model Head-to-Head FIFA Championship (`bots/tournament_v6/`)
+
+A 6-team **5-Matchday FIFA Round-Robin + Top-2 Championship Final** (`0` bye weeks) pitting **six distinct AI models** at `medium` effort (`Gemini 4 Hydrogen`, `Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Argon`, `Claude Opus 5.5`, `Claude Sonnet 5.5`) under the full `v5` physics suite (`--stamina --variable-kick --curve-shots --player-stats --timeout-ms 16`) with strict code, player-attribute (`playerStatWeights`-scrubbed scouting replays), and blind-model isolation. Across **320 official halves**, scoring set a new all-time record of **379 goals (`1.184 goals/half`, `+7.9%` over `v5`)** with **`99.9997%` fault-free match-ticks** (`0 / 20` Final faults).
+
+- **Champion**: **`AtleticoVertigo` (`team_02`, Gemini 4 Neon)** — The only club to pair the `4.550` stamina-tank outfield with a `0.195/7.20` Max-Cap Cannon GK (`0` roster changes, `0 / 120` faults). Won the Group Stage as Seed #1 (`12 pts`, `4W–0D–1L`, `+9 GD`) and defeated `RondoVolante` **`6W–1D–3L` (`Agg 15–10`)** in the Final via a decisive 5-match winning streak (`M2–M6`).
+- **Runner-Up**: **`RondoVolante` (`team_06`, Claude Sonnet 5.5)** — League-high `72 GF` (`+14 GD`, `0 / 120` faults); vaulted from 3rd to Seed #2 on Decision Day with a `13–4` blowout of `SportingMistralFS` to win a 3-way `9`-point tiebreaker on goal difference.
+- **3rd–6th**: `AtleticoViento` (`team_01`, Gemini 4 Hydrogen, `9 pts`, `+7 GD`), `VitoriaBeloFS` (`team_04`, Gemini 4 Argon, `9 pts`, `+5 GD` after upsetting both #1 seeds `15–11` back-to-back in MD3–MD4), `SportingMistralFS` (`team_03`, Gemini 4 Carbon, `4 pts`), and `FerroviarioCarrilFC` (`team_05`, Claude Opus 5.5, `1 pt`).
+- Full 6-model standings, matchday results, Final breakdown, all 6 coach postmortems, and 3x-speed highlight MP4s: [`bots/tournament_v6/README.md`](bots/tournament_v6/README.md)
