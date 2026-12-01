@@ -220,6 +220,26 @@ pub struct JsPhysicsConfig {
     pub player_stats_enabled: bool,
     #[serde(default = "default_fog_of_stats")]
     pub fog_of_stats: bool,
+    #[serde(default)]
+    pub soccer_rules_enabled: bool,
+    #[serde(default = "default_goal_box_depth")]
+    pub goal_box_depth: f32,
+    #[serde(default = "default_goal_box_half_height")]
+    pub goal_box_half_height: f32,
+    #[serde(default = "default_set_piece_barrier_radius")]
+    pub set_piece_barrier_radius: f32,
+}
+
+fn default_goal_box_depth() -> f32 {
+    StadiumConfig::classic().goal_box_depth
+}
+
+fn default_goal_box_half_height() -> f32 {
+    StadiumConfig::classic().goal_box_half_height
+}
+
+fn default_set_piece_barrier_radius() -> f32 {
+    StadiumConfig::classic().set_piece_barrier_radius
 }
 
 impl From<StadiumConfig> for JsPhysicsConfig {
@@ -275,6 +295,10 @@ impl From<StadiumConfig> for JsPhysicsConfig {
             base_max_spin_impulse: c.base_max_spin_impulse,
             player_stats_enabled: c.player_stats_enabled,
             fog_of_stats: c.fog_of_stats,
+            soccer_rules_enabled: c.soccer_rules_enabled,
+            goal_box_depth: c.goal_box_depth,
+            goal_box_half_height: c.goal_box_half_height,
+            set_piece_barrier_radius: c.set_piece_barrier_radius,
         }
     }
 }
@@ -428,6 +452,10 @@ impl JsPhysicsConfig {
             base_max_spin_impulse: self.base_max_spin_impulse,
             player_stats_enabled: self.player_stats_enabled,
             fog_of_stats: self.fog_of_stats,
+            soccer_rules_enabled: self.soccer_rules_enabled,
+            goal_box_depth: self.goal_box_depth,
+            goal_box_half_height: self.goal_box_half_height,
+            set_piece_barrier_radius: self.set_piece_barrier_radius,
         };
         cfg.sync_feature_flags();
         Ok(cfg)
@@ -441,6 +469,8 @@ fn phase_str(phase: GamePhase) -> &'static str {
         GamePhase::Playing => "PLAYING",
         GamePhase::GoalScored => "GOAL_SCORED",
         GamePhase::Finished => "FINISHED",
+        GamePhase::SetPieceRed => "SET_PIECE_RED",
+        GamePhase::SetPieceBlue => "SET_PIECE_BLUE",
     }
 }
 

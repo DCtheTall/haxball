@@ -15,5 +15,5 @@ pub use state::GameState;
 pub use types::{
     collision_flags, ActiveStatFeatures, ArcGeometry, Disk, EntityObservation, GamePhase,
     ObservationSnapshot, Plane, PlayerAttributes, PlayerInput, PlayerObservation, Segment,
-    StatWeights, Team, MAX_PLAYERS,
+    SetPieceKind, StatWeights, Team, MAX_PLAYERS,
 };

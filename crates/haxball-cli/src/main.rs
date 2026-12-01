@@ -21,7 +21,7 @@ use crate::replay::{
     run_match, run_match_with_telemetry, verify_replay, MatchOptions, MatchTelemetry, ReplayFile,
     SaveReplayPolicy,
 };
-use crate::video::export_replay_to_mp4;
+use crate::video::{export_replay_to_mp4_with_camera, CameraMode};
 
 fn validate_team_size(team_size: usize) -> Result<usize, String> {
     if !(1..=MAX_PLAYERS / 2).contains(&team_size) {
@@ -38,8 +38,9 @@ fn normalize_preset(preset: &str) -> Result<String, String> {
         "classic" => Ok("classic".to_string()),
         "big" => Ok("big".to_string()),
         "huge" => Ok("huge".to_string()),
+        "soccer" | "11v11" | "full" => Ok("soccer".to_string()),
         other => Err(format!(
-            "unknown --preset '{other}' (available: classic, big, huge)"
+            "unknown --preset '{other}' (available: classic, big, huge, soccer)"
         )),
     }
 }
@@ -97,6 +98,9 @@ enum Commands {
         /// Enable zero-sum per-player stat customization (activates stats for enabled mechanics; defaults to stamina+variable-kick if passed alone).
         #[arg(long, default_value_t = false)]
         player_stats: bool,
+        /// Enable outdoor soccer rules (out of bounds, throw-ins, corners, goal kicks, offside, free-kick barriers; enabled automatically by `--preset soccer`).
+        #[arg(long, default_value_t = false)]
+        soccer_rules: bool,
         /// Output path for `.replay.json`.
         #[arg(long, short = 'o')]
         out: PathBuf,
@@ -139,6 +143,9 @@ enum Commands {
         /// Enable zero-sum per-player stat customization (activates stats for enabled mechanics; defaults to stamina+variable-kick if passed alone).
         #[arg(long, default_value_t = false)]
         player_stats: bool,
+        /// Enable outdoor soccer rules (enabled automatically by `--preset soccer`).
+        #[arg(long, default_value_t = false)]
+        soccer_rules: bool,
         /// Directory to save `.replay.json` files (optional).
         #[arg(long)]
         out_dir: Option<PathBuf>,
@@ -169,6 +176,9 @@ enum Commands {
         /// Video height in pixels (even integer >= 240).
         #[arg(long, default_value_t = 720)]
         height: u32,
+        /// Camera framing mode (`full` for static full pitch, `dynamic` for 5v5-zoomed follow-cam).
+        #[arg(long, default_value = "full")]
+        camera: String,
     },
     /// Run a built-in Rust bot as a standalone 1-process-per-team batched NDJSON stdio bot.
     BotStdio {
@@ -226,6 +236,9 @@ enum Commands {
         /// Disable blind scouting so bots can see opponent player attributes (default: blind scouting).
         #[arg(long, default_value_t = false)]
         open_stats: bool,
+        /// Enable outdoor soccer rules (enabled automatically by `--preset soccer`).
+        #[arg(long, default_value_t = false)]
+        soccer_rules: bool,
         /// Per-batch reply timeout in milliseconds.
         #[arg(long, default_value_t = 100)]
         timeout_ms: u64,
@@ -294,6 +307,7 @@ fn main() -> Result<(), String> {
             variable_kick,
             curve_shots,
             player_stats,
+            soccer_rules,
             out,
         } => {
             let team_size = validate_team_size(team_size)?;
@@ -313,6 +327,7 @@ fn main() -> Result<(), String> {
                 variable_kick_enabled: variable_kick,
                 curve_shots_enabled: curve_shots,
                 player_stats_enabled: player_stats,
+                soccer_rules_enabled: soccer_rules,
                 ..MatchOptions::default()
             };
 
@@ -355,6 +370,7 @@ fn main() -> Result<(), String> {
             variable_kick,
             curve_shots,
             player_stats,
+            soccer_rules,
             out_dir,
             save_replays,
             stats_out,
@@ -407,6 +423,7 @@ fn main() -> Result<(), String> {
                         variable_kick_enabled: variable_kick,
                         curve_shots_enabled: curve_shots,
                         player_stats_enabled: player_stats,
+                        soccer_rules_enabled: soccer_rules,
                         record_replay: record_replays,
                         ..MatchOptions::default()
                     };
@@ -565,18 +582,21 @@ fn main() -> Result<(), String> {
             out,
             width,
             height,
+            camera,
         } => {
+            let camera_mode = CameraMode::parse(&camera)?;
             let text = fs::read_to_string(&replay)
                 .map_err(|e| format!("failed to read {}: {e}", replay.display()))?;
             let parsed: ReplayFile = serde_json::from_str(&text)
                 .map_err(|e| format!("failed to parse replay JSON: {e}"))?;
             let start = std::time::Instant::now();
-            export_replay_to_mp4(&parsed, &out, width, height)?;
+            export_replay_to_mp4_with_camera(&parsed, &out, width, height, camera_mode)?;
             println!(
-                "Exported {} frames ({}x{} @ 60fps) to {} in {:.2}s",
+                "Exported {} frames ({}x{} @ 60fps, camera={}) to {} in {:.2}s",
                 u64::from(parsed.metadata.total_ticks) + 1,
                 width,
                 height,
+                camera,
                 out.display(),
                 start.elapsed().as_secs_f64()
             );
@@ -601,6 +621,7 @@ fn main() -> Result<(), String> {
             curve_shots,
             player_stats,
             open_stats,
+            soccer_rules,
             timeout_ms,
             init_timeout_ms,
             out_dir,
@@ -638,6 +659,7 @@ fn main() -> Result<(), String> {
                 curve_shots_enabled: curve_shots,
                 player_stats_enabled: player_stats,
                 fog_of_stats: !open_stats,
+                soccer_rules_enabled: soccer_rules,
                 keyframe_interval: crate::replay::DEFAULT_KEYFRAME_INTERVAL,
                 record_replays,
                 tick_timeout_ms: timeout_ms,
@@ -756,6 +778,7 @@ fn main() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::video::export_replay_to_mp4;
     use crate::bot::{ChaserBot, FaultyBot, GoalieBot, IdleBot};
     use crate::replay::verify_replay;
 
@@ -1043,6 +1066,7 @@ mod tests {
             curve_shots_enabled: false,
             player_stats_enabled: false,
             fog_of_stats: true,
+            soccer_rules_enabled: false,
             keyframe_interval: 60,
             record_replays: true,
             tick_timeout_ms: 500,
@@ -1083,6 +1107,7 @@ mod tests {
             curve_shots_enabled: false,
             player_stats_enabled: false,
             fog_of_stats: true,
+            soccer_rules_enabled: false,
             keyframe_interval: 20,
             record_replays: true,
             tick_timeout_ms: 5,
@@ -1136,6 +1161,7 @@ mod tests {
             curve_shots_enabled: false,
             player_stats_enabled: false,
             fog_of_stats: true,
+            soccer_rules_enabled: false,
             keyframe_interval: 60,
             record_replays: true,
             tick_timeout_ms: 500,
@@ -1201,6 +1227,7 @@ for line in sys.stdin:
             curve_shots_enabled: false,
             player_stats_enabled: true,
             fog_of_stats: true,
+            soccer_rules_enabled: false,
             keyframe_interval: 30,
             record_replays: true,
             tick_timeout_ms: 500,
@@ -1272,6 +1299,7 @@ for line in sys.stdin:
             curve_shots_enabled: true,
             player_stats_enabled: true,
             fog_of_stats: true,
+            soccer_rules_enabled: false,
             keyframe_interval: 30,
             record_replays: true,
             tick_timeout_ms: 500,
@@ -1295,5 +1323,51 @@ for line in sys.stdin:
         assert!((weights[0].finesse - 0.8).abs() < 1e-5);
         assert!((weights[0].cruise + 0.8).abs() < 1e-5);
         verify_replay(replay).unwrap();
+    }
+
+    #[test]
+    fn dynamic_camera_zooms_to_5v5_scale_and_tracks_play_on_soccer_field() {
+        use crate::video::{render_frame_with_camera, CameraMode, CameraState};
+        use haxball_core::{GameState, StadiumConfig};
+        use std::collections::VecDeque;
+
+        let mut soccer = GameState::with_config(1, 11, StadiumConfig::soccer());
+        let huge = GameState::with_config(1, 5, StadiumConfig::huge());
+
+        let mut cam_huge = CameraState::new(CameraMode::Full);
+        cam_huge.update(&huge.observe(), 1280.0, 720.0, true);
+
+        let mut cam_full_soccer = CameraState::new(CameraMode::Full);
+        cam_full_soccer.update(&soccer.observe(), 1280.0, 720.0, true);
+
+        let mut cam_dyn_soccer = CameraState::new(CameraMode::Dynamic);
+        cam_dyn_soccer.update(&soccer.observe(), 1280.0, 720.0, true);
+
+        // Dynamic camera on 11v11 soccer must match the 5v5 `huge` zoom scale
+        assert!(
+            (cam_dyn_soccer.scale - cam_huge.scale).abs() < 1e-4,
+            "dyn={} vs huge={}",
+            cam_dyn_soccer.scale,
+            cam_huge.scale
+        );
+        assert!(cam_dyn_soccer.scale > cam_full_soccer.scale * 1.5);
+
+        // Move ball into top-right corner and verify smooth tracking + arena edge clamping
+        soccer.ball.pos = haxball_core::Vec2::new(1180.0, -580.0);
+        soccer.ball.vel = haxball_core::Vec2::new(6.0, -2.0);
+        let obs = soccer.observe();
+        for _ in 0..60 {
+            cam_dyn_soccer.update(&obs, 1280.0, 720.0, false);
+        }
+        assert!(cam_dyn_soccer.x > 250.0, "camera should pan right: x={}", cam_dyn_soccer.x);
+        assert!(cam_dyn_soccer.y < -150.0, "camera should pan up: y={}", cam_dyn_soccer.y);
+        assert!(cam_dyn_soccer.x <= obs.outer_half_width);
+        assert!(cam_dyn_soccer.y >= -obs.outer_half_height);
+
+        // Verify frame renders cleanly at 1280x720 with HUD intact
+        let mut pixmap = tiny_skia::Pixmap::new(1280, 720).unwrap();
+        let trail = VecDeque::new();
+        render_frame_with_camera(&mut pixmap, &obs, soccer.config.goalpost_radius, true, true, &trail, 0.0, &cam_dyn_soccer);
+        assert!(pixmap.data().iter().any(|&b| b != 0));
     }
 }

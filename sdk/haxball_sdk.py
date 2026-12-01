@@ -107,6 +107,14 @@ PHASE_KICKOFF_BLUE = 1
 PHASE_PLAYING = 2
 PHASE_GOAL_SCORED = 3
 PHASE_FINISHED = 4
+PHASE_SET_PIECE_RED = 5
+PHASE_SET_PIECE_BLUE = 6
+
+SET_PIECE_NONE = 0
+SET_PIECE_THROW_IN = 1
+SET_PIECE_CORNER_KICK = 2
+SET_PIECE_GOAL_KICK = 3
+SET_PIECE_OFFSIDE_FREE_KICK = 4
 
 TEAM_RED = 0
 TEAM_BLUE = 1
@@ -123,6 +131,18 @@ HUGE_OUTER_HALF_HEIGHT = 360.0
 HUGE_GOAL_HALF_HEIGHT = 105.0
 HUGE_GOAL_DEPTH = 40.0
 HUGE_KICKOFF_RADIUS = 100.0
+
+SOCCER_PITCH_HALF_WIDTH = 1200.0
+SOCCER_PITCH_HALF_HEIGHT = 600.0
+SOCCER_OUTER_HALF_WIDTH = 1280.0
+SOCCER_OUTER_HALF_HEIGHT = 680.0
+SOCCER_GOAL_HALF_HEIGHT = 135.0
+SOCCER_GOAL_DEPTH = 50.0
+SOCCER_KICKOFF_RADIUS = 150.0
+SOCCER_GOAL_BOX_DEPTH = 110.0
+SOCCER_GOAL_BOX_HALF_HEIGHT = 190.0
+SOCCER_SET_PIECE_BARRIER_RADIUS = 150.0
+SOCCER_MATCH_DURATION_TICKS = 32400  # 9 minutes at 60Hz
 GOALPOST_RADIUS = 8.0
 
 PLAYER_RADIUS = 15.0
@@ -415,6 +435,10 @@ class InitConfig:
         "max_curve_stamina_cost",
         "player_stats_enabled",
         "fog_of_stats",
+        "soccer_rules_enabled",
+        "goal_box_depth",
+        "goal_box_half_height",
+        "set_piece_barrier_radius",
         "my_attrs",
         "_batch_start_perf",
     )
@@ -427,8 +451,10 @@ class InitConfig:
         self.pitch_half_width: float = float(msg.get("pitchHalfWidth", HUGE_PITCH_HALF_WIDTH))
         self.pitch_half_height: float = float(msg.get("pitchHalfHeight", HUGE_PITCH_HALF_HEIGHT))
         self.goal_half_height: float = float(msg.get("goalHalfHeight", HUGE_GOAL_HALF_HEIGHT))
-        if self.pitch_half_width >= 700.0:
-            self.goal_depth: float = HUGE_GOAL_DEPTH
+        if self.pitch_half_width >= 1000.0:
+            self.goal_depth: float = SOCCER_GOAL_DEPTH
+        elif self.pitch_half_width >= 700.0:
+            self.goal_depth = HUGE_GOAL_DEPTH
         elif self.pitch_half_width >= 500.0:
             self.goal_depth = 35.0
         else:
@@ -452,6 +478,10 @@ class InitConfig:
         self.max_curve_stamina_cost: float = float(msg.get("maxCurveStaminaCost", MAX_CURVE_STAMINA_COST))
         self.player_stats_enabled: bool = bool(msg.get("playerStatsEnabled", False))
         self.fog_of_stats: bool = bool(msg.get("fogOfStats", True))
+        self.soccer_rules_enabled: bool = bool(msg.get("soccerRulesEnabled", False))
+        self.goal_box_depth: float = float(msg.get("goalBoxDepth", SOCCER_GOAL_BOX_DEPTH if self.soccer_rules_enabled else 90.0))
+        self.goal_box_half_height: float = float(msg.get("goalBoxHalfHeight", SOCCER_GOAL_BOX_HALF_HEIGHT if self.soccer_rules_enabled else 145.0))
+        self.set_piece_barrier_radius: float = float(msg.get("setPieceBarrierRadius", SOCCER_SET_PIECE_BARRIER_RADIUS if self.soccer_rules_enabled else 115.0))
         self._batch_start_perf: float = 0.0
 
         if roster is not None and len(roster) >= self.team_size:
@@ -588,6 +618,11 @@ class CanonicalState:
         "opp_score",
         "is_our_kickoff",
         "is_opp_kickoff",
+        "is_our_set_piece",
+        "is_opp_set_piece",
+        "set_piece_kind",
+        "set_piece_spot_x",
+        "set_piece_spot_y",
         "is_playing",
         "is_goal_scored",
         "is_finished",
@@ -607,6 +642,11 @@ class CanonicalState:
         self.opp_score: int = 0
         self.is_our_kickoff: bool = False
         self.is_opp_kickoff: bool = False
+        self.is_our_set_piece: bool = False
+        self.is_opp_set_piece: bool = False
+        self.set_piece_kind: int = SET_PIECE_NONE
+        self.set_piece_spot_x: float = 0.0
+        self.set_piece_spot_y: float = 0.0
         self.is_playing: bool = True
         self.is_goal_scored: bool = False
         self.is_finished: bool = False
@@ -637,11 +677,24 @@ class CanonicalState:
             self.opp_score = int(scores[0])
             self.is_our_kickoff = phase == PHASE_KICKOFF_BLUE
             self.is_opp_kickoff = phase == PHASE_KICKOFF_RED
+            self.is_our_set_piece = phase == PHASE_SET_PIECE_BLUE
+            self.is_opp_set_piece = phase == PHASE_SET_PIECE_RED
         else:
             self.my_score = int(scores[0])
             self.opp_score = int(scores[1])
             self.is_our_kickoff = phase == PHASE_KICKOFF_RED
             self.is_opp_kickoff = phase == PHASE_KICKOFF_BLUE
+            self.is_our_set_piece = phase == PHASE_SET_PIECE_RED
+            self.is_opp_set_piece = phase == PHASE_SET_PIECE_BLUE
+
+        self.set_piece_kind = int(raw.get("setPieceKind") or 0)
+        sp_spot = raw.get("setPieceSpot")
+        if sp_spot is not None:
+            self.set_piece_spot_x = sign * float(sp_spot[0])
+            self.set_piece_spot_y = float(sp_spot[1])
+        else:
+            self.set_piece_spot_x = 0.0
+            self.set_piece_spot_y = 0.0
 
         self.is_playing = phase == PHASE_PLAYING
         self.is_goal_scored = phase == PHASE_GOAL_SCORED
@@ -788,6 +841,7 @@ class BallPredictor:
         wall_spin_retention: float = WALL_SPIN_RETENTION,
         wall_english_coef: float = WALL_ENGLISH_COEF,
         collision_iterations: int = COLLISION_ITERATIONS,
+        soccer_rules_enabled: bool = False,
     ) -> None:
         if cfg is not None:
             pitch_half_width = cfg.pitch_half_width
@@ -797,6 +851,7 @@ class BallPredictor:
             curve_enabled = cfg.curve_shots_enabled
             magnus_coef = cfg.magnus_coef
             spin_damping = cfg.spin_damping
+            soccer_rules_enabled = cfg.soccer_rules_enabled
 
         self.max_ticks = max_ticks
         self.pw = pitch_half_width
@@ -828,12 +883,16 @@ class BallPredictor:
         gd = self.gd
         self._posts = ((-pw, -gh), (-pw, gh), (pw, -gh), (pw, gh))
         self._pitch_segs = (
-            (-pw, -ph, pw, -ph, 1.0, 0.0, 1.0),
-            (-pw, ph, pw, ph, 1.0, 0.0, -1.0),
-            (-pw, -ph, -pw, -gh, 1.0, 1.0, 0.0),
-            (-pw, gh, -pw, ph, 1.0, 1.0, 0.0),
-            (pw, -ph, pw, -gh, 1.0, -1.0, 0.0),
-            (pw, gh, pw, ph, 1.0, -1.0, 0.0),
+            ()
+            if soccer_rules_enabled
+            else (
+                (-pw, -ph, pw, -ph, 1.0, 0.0, 1.0),
+                (-pw, ph, pw, ph, 1.0, 0.0, -1.0),
+                (-pw, -ph, -pw, -gh, 1.0, 1.0, 0.0),
+                (-pw, gh, -pw, ph, 1.0, 1.0, 0.0),
+                (pw, -ph, pw, -gh, 1.0, -1.0, 0.0),
+                (pw, gh, pw, ph, 1.0, -1.0, 0.0),
+            )
         )
         self._net_segs = (
             (-pw, -gh, -pw - gd, -gh, 0.1, 0.0, 1.0),
@@ -1656,9 +1715,10 @@ def extract_canonical_features(state: CanonicalState, cfg: InitConfig) -> list[f
     """
     inv_pw = 1.0 / max(cfg.pitch_half_width, 1.0)
     inv_ph = 1.0 / max(cfg.pitch_half_height, 1.0)
+    inv_dur = 1.0 / (float(SOCCER_MATCH_DURATION_TICKS) if cfg.soccer_rules_enabled else 10800.0)
     b = state.ball
     feats: list[float] = [
-        state.tick / 10800.0,
+        state.tick * inv_dur,
         (state.my_score - state.opp_score) * 0.1,
         1.0 if state.is_playing else 0.0,
         1.0 if state.is_our_kickoff else 0.0,

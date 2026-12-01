@@ -8,7 +8,7 @@ use crate::physics::{
 use crate::stadium::{StadiumConfig, StadiumGeometry};
 use crate::types::{
     collision_flags, Disk, EntityObservation, GamePhase, ObservationSnapshot, PlayerAttributes,
-    PlayerInput, PlayerObservation, StatWeights, Team, MAX_PLAYERS,
+    PlayerInput, PlayerObservation, SetPieceKind, StatWeights, Team, MAX_PLAYERS,
 };
 
 const KICK_FLASH_TICKS: u8 = 8;
@@ -22,6 +22,7 @@ const SNAPSHOT_V2_PLAYER_BYTES: usize = 27;
 const SNAPSHOT_V3_PLAYER_BYTES: usize = 28;
 const LEGACY_SNAPSHOT_SLOTS_4: usize = 4;
 const LEGACY_SNAPSHOT_SLOTS_6: usize = 6;
+const LEGACY_SNAPSHOT_SLOTS_12: usize = 12;
 
 /// Complete deterministic match state.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +52,18 @@ pub struct GameState {
     pub goal_reset_timer: u16,
     pub next_kickoff_team: Team,
     pub last_touch_team: Option<Team>,
+    pub last_touch_player: Option<usize>,
+    pub prev_ball_pos: Vec2,
+    pub set_piece_kind: SetPieceKind,
+    pub set_piece_team: Team,
+    pub set_piece_spot: Vec2,
+    pub set_piece_kicker_slot: Option<usize>,
+    pub offside_flagged: [bool; MAX_PLAYERS],
+    pub last_kick_was_no_offside_restart: bool,
+    pub offside_count: [u32; 2],
+    pub throw_in_count: [u32; 2],
+    pub corner_count: [u32; 2],
+    pub goal_kick_count: [u32; 2],
 }
 
 impl GameState {
@@ -93,6 +106,18 @@ impl GameState {
             goal_reset_timer: 0,
             next_kickoff_team: Team::Red,
             last_touch_team: None,
+            last_touch_player: None,
+            prev_ball_pos: Vec2::ZERO,
+            set_piece_kind: SetPieceKind::None,
+            set_piece_team: Team::Red,
+            set_piece_spot: Vec2::ZERO,
+            set_piece_kicker_slot: None,
+            offside_flagged: [false; MAX_PLAYERS],
+            last_kick_was_no_offside_restart: false,
+            offside_count: [0, 0],
+            throw_in_count: [0, 0],
+            corner_count: [0, 0],
+            goal_kick_count: [0, 0],
         };
 
         state.reset_positions_for_kickoff(Team::Red);
@@ -234,7 +259,11 @@ impl GameState {
         match phase {
             GamePhase::KickoffRed => base | collision_flags::RED_KO,
             GamePhase::KickoffBlue => base | collision_flags::BLUE_KO,
-            GamePhase::Playing | GamePhase::GoalScored | GamePhase::Finished => base,
+            GamePhase::Playing
+            | GamePhase::GoalScored
+            | GamePhase::Finished
+            | GamePhase::SetPieceRed
+            | GamePhase::SetPieceBlue => base,
         }
     }
 
@@ -252,7 +281,13 @@ impl GameState {
             Team::Blue => GamePhase::KickoffBlue,
         };
         self.ball = Self::make_ball(&self.config);
+        self.prev_ball_pos = self.ball.pos;
         self.goal_reset_timer = 0;
+        self.set_piece_kind = SetPieceKind::None;
+        self.set_piece_kicker_slot = None;
+        self.offside_flagged = [false; MAX_PLAYERS];
+        self.last_kick_was_no_offside_restart = false;
+        self.last_touch_player = None;
 
         let spawn_x = (self.config.pitch_half_width * 0.45)
             .max(self.config.kickoff_radius + self.config.player_radius + 20.0);
@@ -322,7 +357,7 @@ impl GameState {
                         _ => (side * fwd_x, narrow_y),
                     }
                 }
-                _ => {
+                6 => {
                     // 6v6: 1-2-2-1 formation
                     let gk_x = (self.config.pitch_half_width * 0.80).clamp(min_x_abs, max_x_abs);
                     let def_x = (self.config.pitch_half_width * 0.58).clamp(min_x_abs, max_x_abs);
@@ -337,6 +372,28 @@ impl GameState {
                         3 => (side * mid_x, -mid_y),
                         4 => (side * mid_x, mid_y),
                         _ => (side * fwd_x, 0.0),
+                    }
+                }
+                _ => {
+                    // 7v7..=11v11 full soccer formation (GK + 4-3-3 layout for 11v11)
+                    let gk_x = (self.config.pitch_half_width * 0.88).clamp(min_x_abs, max_x_abs);
+                    let def_x = (self.config.pitch_half_width * 0.64).clamp(min_x_abs, max_x_abs);
+                    let mid_x = (self.config.pitch_half_width * 0.38).clamp(min_x_abs, max_x_abs);
+                    let fwd_x = (self.config.pitch_half_width * 0.18).clamp(min_x_abs, max_x_abs);
+                    let ph = self.config.pitch_half_height;
+                    let clamp_y = |frac: f32| (ph * frac).clamp(-max_y_abs, max_y_abs);
+                    match slot {
+                        0 => (side * gk_x, 0.0),
+                        1 => (side * def_x, clamp_y(-0.62)),
+                        2 => (side * def_x, clamp_y(-0.22)),
+                        3 => (side * def_x, clamp_y(0.22)),
+                        4 => (side * def_x, clamp_y(0.62)),
+                        5 => (side * mid_x, clamp_y(-0.46)),
+                        6 => (side * mid_x, 0.0),
+                        7 => (side * mid_x, clamp_y(0.46)),
+                        8 => (side * fwd_x, clamp_y(-0.50)),
+                        9 => (side * fwd_x, 0.0),
+                        _ => (side * fwd_x, clamp_y(0.50)),
                     }
                 }
             };
@@ -509,13 +566,18 @@ impl GameState {
         }
 
         // --- Stage 2: Kick Detection & Impulse ---
+        let in_set_piece = matches!(self.phase, GamePhase::SetPieceRed | GamePhase::SetPieceBlue);
         let mut ball_touched_by: Option<Team> = None;
+        let mut ball_touched_player: Option<usize> = None;
         let max_kick_dist =
             self.config.player_radius + self.config.ball_radius + self.config.kick_margin;
         let max_kick_dist_sq = max_kick_dist * max_kick_dist;
 
         for i in 0..self.active_players {
             if self.is_kicking[i] {
+                if in_set_piece && !self.can_player_take_set_piece(i) {
+                    continue;
+                }
                 let delta = self.ball.pos - self.players[i].pos;
                 let dist_sq = delta.length_sq();
                 if dist_sq <= max_kick_dist_sq {
@@ -620,17 +682,26 @@ impl GameState {
                     self.kick_armed[i] = false;
                     self.is_kicking[i] = false;
                     ball_touched_by = Some(self.player_team(i));
+                    ball_touched_player = Some(i);
                 }
             }
         }
 
         // --- Stage 3: Position Integration (with 2D Magnus lateral acceleration when enabled) ---
-        if self.config.curve_shots_enabled && self.ball.omega != 0.0 {
-            let v_perp = Vec2::new(-self.ball.vel.y, self.ball.vel.x);
-            self.ball.vel =
-                self.ball.vel + v_perp.scale(self.config.magnus_coef * self.ball.omega);
+        self.prev_ball_pos = self.ball.pos;
+        if in_set_piece && ball_touched_player.is_none() {
+            // Keep ball pinned at set_piece_spot until legally kicked or touched
+            self.ball.pos = self.set_piece_spot;
+            self.ball.vel = Vec2::ZERO;
+            self.ball.omega = 0.0;
+        } else {
+            if self.config.curve_shots_enabled && self.ball.omega != 0.0 {
+                let v_perp = Vec2::new(-self.ball.vel.y, self.ball.vel.x);
+                self.ball.vel =
+                    self.ball.vel + v_perp.scale(self.config.magnus_coef * self.ball.omega);
+            }
+            self.ball.pos = self.ball.pos + self.ball.vel;
         }
-        self.ball.pos = self.ball.pos + self.ball.vel;
         for i in 0..self.active_players {
             self.players[i].pos = self.players[i].pos + self.players[i].vel;
         }
@@ -656,9 +727,20 @@ impl GameState {
 
             // Player vs Ball
             for i in 0..self.active_players {
+                if in_set_piece && !self.can_player_take_set_piece(i) {
+                    continue;
+                }
                 if resolve_disc_disc(&mut self.players[i], &mut self.ball) {
                     ball_touched_by = Some(self.player_team(i));
+                    ball_touched_player = Some(i);
                 }
+            }
+
+            // Hard-enforced opposing-player minimum distance barrier on active free kicks
+            if in_set_piece && ball_touched_player.is_none() {
+                self.enforce_set_piece_barrier();
+                self.ball.pos = self.set_piece_spot;
+                self.ball.vel = Vec2::ZERO;
             }
 
             // Discs vs Goalposts (static anchor discs)
@@ -706,12 +788,80 @@ impl GameState {
         }
 
         // --- Stage 6: Game Rules & Phase Transitions ---
-        if let Some(team) = ball_touched_by {
-            self.last_touch_team = Some(team);
-            if matches!(self.phase, GamePhase::KickoffRed | GamePhase::KickoffBlue) {
+        let mut offside_called = false;
+        if let Some(p_idx) = ball_touched_player {
+            let touch_team = self.player_team(p_idx);
+            if in_set_piece {
+                // Legal set-piece taker put the ball back into play
+                let exempt = matches!(
+                    self.set_piece_kind,
+                    SetPieceKind::ThrowIn | SetPieceKind::CornerKick | SetPieceKind::GoalKick
+                );
+                self.phase = GamePhase::Playing;
+                self.set_piece_kind = SetPieceKind::None;
+                self.set_piece_kicker_slot = None;
+                self.offside_flagged = [false; MAX_PLAYERS];
+                self.last_kick_was_no_offside_restart = exempt;
+                self.last_touch_team = Some(touch_team);
+                self.last_touch_player = Some(p_idx);
+                if self.config.soccer_rules_enabled && !exempt {
+                    // Indirect free kick (e.g., offside restart) IS subject to offside on the pass
+                    self.update_offside_flags(p_idx);
+                }
+            } else if matches!(self.phase, GamePhase::KickoffRed | GamePhase::KickoffBlue) {
+                self.last_touch_team = Some(touch_team);
+                self.last_touch_player = Some(p_idx);
                 self.phase = GamePhase::Playing;
                 self.sync_kickoff_masks();
+                if self.config.soccer_rules_enabled {
+                    self.update_offside_flags(p_idx);
+                }
+            } else if self.phase == GamePhase::Playing {
+                if self.config.soccer_rules_enabled && self.offside_flagged[p_idx] {
+                    // FIFA Law 11: Flagged offside player became involved in active play!
+                    let offending_idx = if touch_team == Team::Red { 0 } else { 1 };
+                    self.offside_count[offending_idx] =
+                        self.offside_count[offending_idx].saturating_add(1);
+                    let restart_team = Self::opposite_team(touch_team);
+                    let r = self.ball.radius;
+                    let spot = Vec2::new(
+                        self.players[p_idx]
+                            .pos
+                            .x
+                            .clamp(-self.config.pitch_half_width + r, self.config.pitch_half_width - r),
+                        self.players[p_idx]
+                            .pos
+                            .y
+                            .clamp(-self.config.pitch_half_height + r, self.config.pitch_half_height - r),
+                    );
+                    self.enter_set_piece(SetPieceKind::OffsideFreeKick, restart_team, spot);
+                    offside_called = true;
+                } else {
+                    self.last_touch_team = Some(touch_team);
+                    self.last_touch_player = Some(p_idx);
+                    if self.config.soccer_rules_enabled {
+                        if self.last_kick_was_no_offside_restart {
+                            self.last_kick_was_no_offside_restart = false;
+                            self.offside_flagged = [false; MAX_PLAYERS];
+                        } else {
+                            self.update_offside_flags(p_idx);
+                        }
+                    }
+                }
+            } else {
+                self.last_touch_team = Some(touch_team);
+                self.last_touch_player = Some(p_idx);
             }
+        } else if let Some(team) = ball_touched_by {
+            self.last_touch_team = Some(team);
+        }
+
+        if offside_called {
+            if self.config.match_duration_ticks > 0 && self.tick >= self.config.match_duration_ticks
+            {
+                self.phase = GamePhase::Finished;
+            }
+            return;
         }
 
         match self.phase {
@@ -729,13 +879,89 @@ impl GameState {
                     self.scores[0] = self.scores[0].saturating_add(1);
                     self.next_kickoff_team = Team::Blue;
                     self.enter_goal_or_finish();
+                } else if self.config.soccer_rules_enabled {
+                    // Outdoor soccer out-of-bounds detection (sidelines & goal lines outside mouth)
+                    let pw = self.config.pitch_half_width;
+                    let ph = self.config.pitch_half_height;
+                    let r = self.ball.radius;
+                    let side_y = ph + r;
+                    if self.ball.pos.y < -side_y || self.ball.pos.y > side_y {
+                        // Sideline out-of-bounds -> Throw-in kick for team that touched least recently
+                        let restart_team = match self.last_touch_team {
+                            Some(t) => Self::opposite_team(t),
+                            None => Self::opposite_team(self.next_kickoff_team),
+                        };
+                        let boundary_y = if self.ball.pos.y < 0.0 { -ph } else { ph };
+                        let dy = self.ball.pos.y - self.prev_ball_pos.y;
+                        let frac = if dy.abs() > 1e-6 {
+                            ((boundary_y - self.prev_ball_pos.y) / dy).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let tangent_x = (self.prev_ball_pos.x
+                            + (self.ball.pos.x - self.prev_ball_pos.x) * frac)
+                            .clamp(-pw + r, pw - r);
+                        let t_idx = if restart_team == Team::Red { 0 } else { 1 };
+                        self.throw_in_count[t_idx] = self.throw_in_count[t_idx].saturating_add(1);
+                        self.enter_set_piece(
+                            SetPieceKind::ThrowIn,
+                            restart_team,
+                            Vec2::new(tangent_x, boundary_y),
+                        );
+                    } else if !in_goal_mouth && (self.ball.pos.x < -goal_x || self.ball.pos.x > goal_x)
+                    {
+                        // Goal-line out-of-bounds outside the goal mouth -> Corner Kick or Goal Kick
+                        let left_end = self.ball.pos.x < 0.0;
+                        let defending_team = if left_end { Team::Red } else { Team::Blue };
+                        let striking_team = Self::opposite_team(defending_team);
+                        let top_side = self.ball.pos.y < 0.0;
+                        if self.last_touch_team == Some(defending_team) {
+                            // Defending team touched last -> Corner kick for striking team at field corner
+                            let cx = if left_end { -pw } else { pw };
+                            let cy = if top_side { -ph } else { ph };
+                            let s_idx = if striking_team == Team::Red { 0 } else { 1 };
+                            self.corner_count[s_idx] = self.corner_count[s_idx].saturating_add(1);
+                            self.enter_set_piece(
+                                SetPieceKind::CornerKick,
+                                striking_team,
+                                Vec2::new(cx, cy),
+                            );
+                        } else {
+                            // Striking team touched last -> Goal kick for defending GK at inner goal-box corner
+                            let gx = if left_end {
+                                -pw + self.config.goal_box_depth
+                            } else {
+                                pw - self.config.goal_box_depth
+                            };
+                            let gy = if top_side {
+                                -self.config.goal_box_half_height
+                            } else {
+                                self.config.goal_box_half_height
+                            };
+                            let d_idx = if defending_team == Team::Red { 0 } else { 1 };
+                            self.goal_kick_count[d_idx] =
+                                self.goal_kick_count[d_idx].saturating_add(1);
+                            self.enter_set_piece(
+                                SetPieceKind::GoalKick,
+                                defending_team,
+                                Vec2::new(gx, gy),
+                            );
+                        }
+                    } else if self.config.match_duration_ticks > 0
+                        && self.tick >= self.config.match_duration_ticks
+                    {
+                        self.phase = GamePhase::Finished;
+                    }
                 } else if self.config.match_duration_ticks > 0
                     && self.tick >= self.config.match_duration_ticks
                 {
                     self.phase = GamePhase::Finished;
                 }
             }
-            GamePhase::KickoffRed | GamePhase::KickoffBlue => {
+            GamePhase::KickoffRed
+            | GamePhase::KickoffBlue
+            | GamePhase::SetPieceRed
+            | GamePhase::SetPieceBlue => {
                 if self.config.match_duration_ticks > 0
                     && self.tick >= self.config.match_duration_ticks
                 {
@@ -761,6 +987,10 @@ impl GameState {
     }
 
     fn enter_goal_or_finish(&mut self) {
+        self.set_piece_kind = SetPieceKind::None;
+        self.set_piece_kicker_slot = None;
+        self.offside_flagged = [false; MAX_PLAYERS];
+        self.last_kick_was_no_offside_restart = false;
         if self.config.score_limit > 0
             && (self.scores[0] >= self.config.score_limit
                 || self.scores[1] >= self.config.score_limit)
@@ -771,6 +1001,159 @@ impl GameState {
             self.phase = GamePhase::GoalScored;
             self.goal_reset_timer = self.config.goal_reset_ticks;
             self.sync_kickoff_masks();
+        }
+    }
+
+    #[inline]
+    fn opposite_team(team: Team) -> Team {
+        match team {
+            Team::Red => Team::Blue,
+            Team::Blue => Team::Red,
+        }
+    }
+
+    #[inline]
+    fn can_player_take_set_piece(&self, idx: usize) -> bool {
+        if self.player_team(idx) != self.set_piece_team {
+            return false;
+        }
+        match self.set_piece_kicker_slot {
+            Some(req) => idx == req,
+            None => true,
+        }
+    }
+
+    /// Transitions into an outdoor soccer set piece (`ThrowIn`, `CornerKick`, `GoalKick`, or
+    /// `OffsideFreeKick`), placing the ball at `spot` and immediately enforcing the minimum
+    /// opposing-player distance barrier.
+    pub fn enter_set_piece(&mut self, kind: SetPieceKind, team: Team, spot: Vec2) {
+        self.phase = match team {
+            Team::Red => GamePhase::SetPieceRed,
+            Team::Blue => GamePhase::SetPieceBlue,
+        };
+        self.set_piece_kind = kind;
+        self.set_piece_team = team;
+        self.set_piece_spot = spot;
+        self.ball.pos = spot;
+        self.ball.vel = Vec2::ZERO;
+        self.ball.omega = 0.0;
+        self.prev_ball_pos = spot;
+        self.offside_flagged = [false; MAX_PLAYERS];
+        self.last_kick_was_no_offside_restart = false;
+        self.sync_kickoff_masks();
+
+        if kind == SetPieceKind::GoalKick {
+            // Goalie (slot 0 of `team`) is the sole legal kicker and is positioned behind the ball.
+            let gk_idx = if team == Team::Red { 0 } else { self.team_size };
+            self.set_piece_kicker_slot = Some(gk_idx);
+            let offset_x = if team == Team::Red { -1.0 } else { 1.0 }
+                * (self.config.player_radius + self.ball.radius + 2.0);
+            let max_ox = self.config.outer_half_width - self.config.player_radius;
+            let max_oy = self.config.outer_half_height - self.config.player_radius;
+            self.players[gk_idx].pos = Vec2::new(
+                (spot.x + offset_x).clamp(-max_ox, max_ox),
+                spot.y.clamp(-max_oy, max_oy),
+            );
+            self.players[gk_idx].vel = Vec2::ZERO;
+            self.kick_cooldowns[gk_idx] = 0;
+        } else {
+            self.set_piece_kicker_slot = None;
+        }
+
+        // Immediately push all opposing players outside the hard-enforced barrier radius.
+        self.enforce_set_piece_barrier();
+    }
+
+    /// Hard-enforces the minimum distance (`set_piece_barrier_radius + player_radius`) for all
+    /// opposing players around `set_piece_spot` so the defense cannot block-rush free kicks.
+    fn enforce_set_piece_barrier(&mut self) {
+        let barrier = self.config.set_piece_barrier_radius.max(0.0);
+        if barrier <= 0.0 {
+            return;
+        }
+        let spot = self.set_piece_spot;
+        let max_ox = self.config.outer_half_width - self.config.player_radius;
+        let max_oy = self.config.outer_half_height - self.config.player_radius;
+
+        for i in 0..self.active_players {
+            if self.player_team(i) == self.set_piece_team {
+                continue;
+            }
+            let min_dist = barrier + self.players[i].radius;
+            let delta = self.players[i].pos - spot;
+            let dist_sq = delta.length_sq();
+            if dist_sq < min_dist * min_dist {
+                // Default push direction toward center of pitch if player is exactly on `spot`
+                let out_dir = if dist_sq > 1e-6 {
+                    delta.scale(1.0 / dist_sq.sqrt())
+                } else {
+                    let to_center = Vec2::new(-spot.x, -spot.y);
+                    let cl = to_center.length();
+                    if cl > 1e-6 {
+                        to_center.scale(1.0 / cl)
+                    } else {
+                        Vec2::new(if self.set_piece_team == Team::Red { 1.0 } else { -1.0 }, 0.0)
+                    }
+                };
+                let pushed = spot + out_dir.scale(min_dist);
+                self.players[i].pos = Vec2::new(
+                    pushed.x.clamp(-max_ox, max_ox),
+                    pushed.y.clamp(-max_oy, max_oy),
+                );
+                let vn = self.players[i].vel.dot(out_dir);
+                if vn < 0.0 {
+                    self.players[i].vel = self.players[i].vel - out_dir.scale(vn);
+                }
+            }
+        }
+    }
+
+    /// Computes FIFA Law 11 offside flags for teammates of `passer_idx` at the moment of a pass.
+    fn update_offside_flags(&mut self, passer_idx: usize) {
+        self.offside_flagged = [false; MAX_PLAYERS];
+        let team = self.player_team(passer_idx);
+        let ball_x = self.ball.pos.x;
+
+        if team == Team::Red {
+            // Attacking +X: find second-highest Blue X coordinate (second-last opponent)
+            let mut max1 = f32::NEG_INFINITY;
+            let mut max2 = f32::NEG_INFINITY;
+            for j in self.team_size..self.active_players {
+                let x = self.players[j].pos.x;
+                if x >= max1 {
+                    max2 = max1;
+                    max1 = x;
+                } else if x > max2 {
+                    max2 = x;
+                }
+            }
+            let second_last = if self.team_size >= 2 { max2 } else { max1 };
+            let offside_line = 0.0_f32.max(ball_x).max(second_last);
+            for j in 0..self.team_size {
+                if j != passer_idx && self.players[j].pos.x > offside_line {
+                    self.offside_flagged[j] = true;
+                }
+            }
+        } else {
+            // Attacking -X: find second-lowest Red X coordinate (second-last opponent)
+            let mut min1 = f32::INFINITY;
+            let mut min2 = f32::INFINITY;
+            for j in 0..self.team_size {
+                let x = self.players[j].pos.x;
+                if x <= min1 {
+                    min2 = min1;
+                    min1 = x;
+                } else if x < min2 {
+                    min2 = x;
+                }
+            }
+            let second_last = if self.team_size >= 2 { min2 } else { min1 };
+            let offside_line = 0.0_f32.min(ball_x).min(second_last);
+            for j in self.team_size..self.active_players {
+                if j != passer_idx && self.players[j].pos.x < offside_line {
+                    self.offside_flagged[j] = true;
+                }
+            }
         }
     }
 
@@ -834,6 +1217,12 @@ impl GameState {
             goal_half_height: self.config.goal_half_height,
             goal_depth: self.config.goal_depth,
             kickoff_radius: self.config.kickoff_radius,
+            soccer_rules_enabled: self.config.soccer_rules_enabled,
+            goal_box_depth: self.config.goal_box_depth,
+            goal_box_half_height: self.config.goal_box_half_height,
+            set_piece_kind: self.set_piece_kind,
+            set_piece_spot: [self.set_piece_spot.x, self.set_piece_spot.y],
+            set_piece_barrier_radius: self.config.set_piece_barrier_radius,
             ball: EntityObservation {
                 x: self.ball.pos.x,
                 y: self.ball.pos.y,
@@ -1040,6 +1429,8 @@ impl GameState {
             2 => GamePhase::Playing,
             3 => GamePhase::GoalScored,
             4 => GamePhase::Finished,
+            5 => GamePhase::SetPieceRed,
+            6 => GamePhase::SetPieceBlue,
             _ => return Err("invalid game phase"),
         };
         let s0 = read_slice(&mut offset, 1)?[0];
@@ -1096,6 +1487,10 @@ impl GameState {
         };
         let slots_in_snapshot = if remaining == MAX_PLAYERS * per_player {
             MAX_PLAYERS
+        } else if remaining == LEGACY_SNAPSHOT_SLOTS_12 * per_player
+            && team_size * 2 <= LEGACY_SNAPSHOT_SLOTS_12
+        {
+            LEGACY_SNAPSHOT_SLOTS_12
         } else if !is_v2
             && remaining == LEGACY_SNAPSHOT_SLOTS_6 * SNAPSHOT_PLAYER_BYTES
             && team_size * 2 <= LEGACY_SNAPSHOT_SLOTS_6

@@ -155,6 +155,8 @@ pub struct ReplayMetadata {
     pub curve_shots_enabled: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub player_stats_enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub soccer_rules_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player_stat_weights: Option<Vec<ReplayStatWeights>>,
     pub red_team: String,
@@ -177,6 +179,9 @@ impl ReplayMetadata {
         cfg.variable_kick_enabled = self.variable_kick_enabled;
         cfg.curve_shots_enabled = self.curve_shots_enabled;
         cfg.player_stats_enabled = self.player_stats_enabled;
+        if self.soccer_rules_enabled {
+            cfg.soccer_rules_enabled = true;
+        }
         cfg.sync_feature_flags();
     }
 }
@@ -333,6 +338,7 @@ pub struct MatchOptions {
     pub variable_kick_enabled: bool,
     pub curve_shots_enabled: bool,
     pub player_stats_enabled: bool,
+    pub soccer_rules_enabled: bool,
     pub keyframe_interval: u32,
     pub record_replay: bool,
 }
@@ -351,6 +357,7 @@ impl Default for MatchOptions {
             variable_kick_enabled: false,
             curve_shots_enabled: false,
             player_stats_enabled: false,
+            soccer_rules_enabled: false,
             keyframe_interval: DEFAULT_KEYFRAME_INTERVAL,
             record_replay: true,
         }
@@ -377,6 +384,9 @@ pub fn run_match_with_telemetry(
     cfg.variable_kick_enabled = opts.variable_kick_enabled;
     cfg.curve_shots_enabled = opts.curve_shots_enabled;
     cfg.player_stats_enabled = opts.player_stats_enabled;
+    if opts.soccer_rules_enabled {
+        cfg.soccer_rules_enabled = true;
+    }
     cfg.sync_feature_flags();
 
     let mut state = GameState::with_config(opts.seed, opts.team_size, cfg);
@@ -532,6 +542,7 @@ pub fn run_match_with_telemetry(
                 variable_kick_enabled: cfg.variable_kick_enabled,
                 curve_shots_enabled: cfg.curve_shots_enabled,
                 player_stats_enabled: cfg.player_stats_enabled,
+                soccer_rules_enabled: cfg.soccer_rules_enabled,
                 player_stat_weights: if cfg.player_stats_enabled {
                     Some(
                         state.player_stat_weights[..active_players]

@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use haxball_core::{
     EntityObservation, GamePhase, GameState, ObservationSnapshot, PlayerAttributes, PlayerInput,
-    PlayerObservation, StadiumConfig, StatWeights, Team, MAX_PLAYERS,
+    PlayerObservation, SetPieceKind, StadiumConfig, StatWeights, Team, MAX_PLAYERS,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,12 @@ pub struct IpcMatchState {
     /// Ball angular velocity in `[-1.0, +1.0]` (present when `curve_shots_enabled` is true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ball_omega: Option<f32>,
+    /// Active outdoor soccer set-piece kind (`1`=ThrowIn, `2`=CornerKick, `3`=GoalKick, `4`=OffsideFreeKick).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_piece_kind: Option<u8>,
+    /// Active set-piece ball spot `[x, y]` (present when a set piece is active).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_piece_spot: Option<[f32; 2]>,
     pub players: Vec<IpcPlayer>,
 }
 
@@ -138,6 +144,14 @@ pub enum HostMessage {
         player_stats_enabled: bool,
         #[serde(default = "default_fog_of_stats")]
         fog_of_stats: bool,
+        #[serde(default)]
+        soccer_rules_enabled: bool,
+        #[serde(default)]
+        goal_box_depth: f32,
+        #[serde(default)]
+        goal_box_half_height: f32,
+        #[serde(default)]
+        set_piece_barrier_radius: f32,
     },
     #[serde(rename_all = "camelCase")]
     StepBatch {
@@ -265,6 +279,16 @@ fn snapshot_to_ipc(
         } else {
             None
         },
+        set_piece_kind: if obs.set_piece_kind != SetPieceKind::None {
+            Some(obs.set_piece_kind as u8)
+        } else {
+            None
+        },
+        set_piece_spot: if obs.set_piece_kind != SetPieceKind::None {
+            Some(obs.set_piece_spot)
+        } else {
+            None
+        },
         players,
     }
 }
@@ -322,7 +346,16 @@ fn ipc_to_snapshot(
         1 => GamePhase::KickoffBlue,
         2 => GamePhase::Playing,
         3 => GamePhase::GoalScored,
+        5 => GamePhase::SetPieceRed,
+        6 => GamePhase::SetPieceBlue,
         _ => GamePhase::Finished,
+    };
+    let set_piece_kind = match st.set_piece_kind.unwrap_or(0) {
+        1 => SetPieceKind::ThrowIn,
+        2 => SetPieceKind::CornerKick,
+        3 => SetPieceKind::GoalKick,
+        4 => SetPieceKind::OffsideFreeKick,
+        _ => SetPieceKind::None,
     };
 
     ObservationSnapshot {
@@ -337,6 +370,12 @@ fn ipc_to_snapshot(
         goal_half_height: cfg.goal_half_height,
         goal_depth: cfg.goal_depth,
         kickoff_radius: cfg.kickoff_radius,
+        soccer_rules_enabled: cfg.soccer_rules_enabled,
+        goal_box_depth: cfg.goal_box_depth,
+        goal_box_half_height: cfg.goal_box_half_height,
+        set_piece_kind,
+        set_piece_spot: st.set_piece_spot.unwrap_or([0.0, 0.0]),
+        set_piece_barrier_radius: cfg.set_piece_barrier_radius,
         ball: EntityObservation {
             x: st.ball[0],
             y: st.ball[1],
@@ -478,6 +517,10 @@ impl BatchedProcessTeam {
             max_curve_stamina_cost: cfg.max_curve_stamina_cost,
             player_stats_enabled: cfg.player_stats_enabled,
             fog_of_stats: cfg.fog_of_stats,
+            soccer_rules_enabled: cfg.soccer_rules_enabled,
+            goal_box_depth: cfg.goal_box_depth,
+            goal_box_half_height: cfg.goal_box_half_height,
+            set_piece_barrier_radius: cfg.set_piece_barrier_radius,
         };
         proc.send_msg(&init_msg)?;
 
@@ -600,6 +643,7 @@ pub struct BatchedIpcOptions {
     pub curve_shots_enabled: bool,
     pub player_stats_enabled: bool,
     pub fog_of_stats: bool,
+    pub soccer_rules_enabled: bool,
     pub keyframe_interval: u32,
     pub record_replays: bool,
     pub tick_timeout_ms: u64,
@@ -652,6 +696,9 @@ pub fn run_batched_ipc_matches(
     cfg.curve_shots_enabled = opts.curve_shots_enabled;
     cfg.player_stats_enabled = opts.player_stats_enabled;
     cfg.fog_of_stats = opts.fog_of_stats;
+    if opts.soccer_rules_enabled {
+        cfg.soccer_rules_enabled = true;
+    }
     cfg.sync_feature_flags();
 
     let hard_tick_cap = if cfg.match_duration_ticks > 0 {
@@ -935,6 +982,7 @@ pub fn run_batched_ipc_matches(
                         variable_kick_enabled: cfg.variable_kick_enabled,
                         curve_shots_enabled: cfg.curve_shots_enabled,
                         player_stats_enabled: cfg.player_stats_enabled,
+                        soccer_rules_enabled: cfg.soccer_rules_enabled,
                         player_stat_weights: if cfg.player_stats_enabled {
                             let active = opts.team_size * 2;
                             Some(
@@ -1023,6 +1071,10 @@ pub fn serve_builtin_bot_stdio(bot_name: &str) -> Result<(), String> {
                 max_curve_stamina_cost,
                 player_stats_enabled,
                 fog_of_stats,
+                soccer_rules_enabled,
+                goal_box_depth,
+                goal_box_half_height,
+                set_piece_barrier_radius,
             } => {
                 team = if t == 0 { Team::Red } else { Team::Blue };
                 team_size = ts.clamp(1, MAX_PLAYERS / 2);
@@ -1036,6 +1088,16 @@ pub fn serve_builtin_bot_stdio(bot_name: &str) -> Result<(), String> {
                 cfg.curve_shots_enabled = curve_shots_enabled;
                 cfg.player_stats_enabled = player_stats_enabled;
                 cfg.fog_of_stats = fog_of_stats;
+                cfg.soccer_rules_enabled = soccer_rules_enabled;
+                if goal_box_depth > 0.0 {
+                    cfg.goal_box_depth = goal_box_depth;
+                }
+                if goal_box_half_height > 0.0 {
+                    cfg.goal_box_half_height = goal_box_half_height;
+                }
+                if set_piece_barrier_radius > 0.0 {
+                    cfg.set_piece_barrier_radius = set_piece_barrier_radius;
+                }
                 cfg.sync_feature_flags();
                 cfg.sprint_accel_mult = sprint_accel_mult;
                 cfg.kick_power_mults = kick_power_mults;

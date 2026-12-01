@@ -100,6 +100,18 @@ pub struct StadiumConfig {
     pub player_stats_enabled: bool,
     /// When true (default), bots only see their own controlled players' custom attributes.
     pub fog_of_stats: bool,
+
+    // Outdoor 11v11 soccer rules (out of bounds, throw-ins, corners, goal kicks, offside, barriers)
+    /// Enables outdoor soccer rules: ball rolls out of bounds (no indoor walls), throw-in kicks,
+    /// corner kicks, goal kicks from the inner goal-box corner, offside indirect free kicks, and
+    /// hard-enforced minimum opposing-player distance barriers on all free kicks.
+    pub soccer_rules_enabled: bool,
+    /// Depth of the inner goal box (6-yard box) inward from each goal line (for goal-kick spots).
+    pub goal_box_depth: f32,
+    /// Half-height of the inner goal box (6-yard box) from `y = 0` (for goal-kick corner spots).
+    pub goal_box_half_height: f32,
+    /// Hard-enforced minimum distance opposing players must keep from the ball during free kicks.
+    pub set_piece_barrier_radius: f32,
 }
 
 impl StadiumConfig {
@@ -162,6 +174,11 @@ impl StadiumConfig {
 
             player_stats_enabled: false,
             fog_of_stats: true,
+
+            soccer_rules_enabled: false,
+            goal_box_depth: 75.0,
+            goal_box_half_height: 110.0,
+            set_piece_barrier_radius: 100.0,
         }
     }
 
@@ -191,15 +208,44 @@ impl StadiumConfig {
             goal_depth: 40.0,
             kickoff_radius: 100.0,
             goalpost_radius: 8.0,
+            goal_box_depth: 90.0,
+            goal_box_half_height: 145.0,
+            set_piece_barrier_radius: 115.0,
             ..Self::classic()
         }
     }
 
-    /// Look up a stadium preset by name (`"classic"`, `"big"`, or `"huge"`).
+    /// Full 11v11 outdoor soccer pitch (`2400×1200` playable field, `270`-unit goals)
+    /// with outdoor soccer rules (offside, throw-ins, corner kicks, goal kicks, and
+    /// hard-enforced `150`-unit opposing-player free-kick barriers).
+    ///
+    /// Stamina rates are kept identical to 5v5 (`classic()`/`huge()`) so coaches must
+    /// manage positional structure and stamina strategically across the full field.
+    pub const fn soccer() -> Self {
+        Self {
+            pitch_half_width: 1200.0,
+            pitch_half_height: 600.0,
+            outer_half_width: 1280.0,
+            outer_half_height: 680.0,
+            goal_half_height: 135.0,
+            goal_depth: 50.0,
+            kickoff_radius: 150.0,
+            goalpost_radius: 8.0,
+            match_duration_ticks: 32_400, // 9 minutes at 60Hz
+            soccer_rules_enabled: true,
+            goal_box_depth: 110.0,
+            goal_box_half_height: 190.0,
+            set_piece_barrier_radius: 150.0,
+            ..Self::classic()
+        }
+    }
+
+    /// Look up a stadium preset by name (`"classic"`, `"big"`, `"huge"`, or `"soccer"`).
     pub fn from_preset(name: &str) -> Self {
         match name {
             "big" | "Big" | "BIG" => Self::big(),
             "huge" | "Huge" | "HUGE" => Self::huge(),
+            "soccer" | "Soccer" | "SOCCER" | "11v11" | "full" | "Full" | "FULL" => Self::soccer(),
             _ => Self::classic(),
         }
     }
@@ -281,7 +327,14 @@ impl StadiumGeometry {
             make_post(pw, gh),
         ];
 
-        let ball_wall_mask = collision_flags::BALL;
+        // In outdoor soccer mode, pitch boundary walls do NOT bounce the ball so it can
+        // roll out of bounds across sidelines and goal lines (triggering throw-ins, corners,
+        // or goal kicks). Goalposts, goal nets, kickoff barriers, and outer planes stay active.
+        let ball_wall_mask = if cfg.soccer_rules_enabled {
+            0
+        } else {
+            collision_flags::BALL
+        };
         let net_mask = collision_flags::BALL | collision_flags::RED | collision_flags::BLUE;
         let ko_mask = collision_flags::RED | collision_flags::BLUE;
 

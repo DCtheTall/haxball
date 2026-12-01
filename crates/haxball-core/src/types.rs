@@ -2,8 +2,8 @@
 
 use crate::math::{Vec2, INV_SQRT_2};
 
-/// Maximum number of players supported in fixed-size state arrays (up to 6v6).
-pub const MAX_PLAYERS: usize = 12;
+/// Maximum number of players supported in fixed-size state arrays (up to 11v11 full soccer).
+pub const MAX_PLAYERS: usize = 22;
 
 /// Collision group and mask bitflags matching HaxBall semantics.
 pub mod collision_flags {
@@ -273,6 +273,22 @@ pub enum GamePhase {
     Playing = 2,
     GoalScored = 3,
     Finished = 4,
+    /// Outdoor soccer set piece (throw-in, corner kick, goal kick, or offside free kick) for Red.
+    SetPieceRed = 5,
+    /// Outdoor soccer set piece for Blue.
+    SetPieceBlue = 6,
+}
+
+/// Type of outdoor soccer set piece currently active (when `phase` is `SetPieceRed`/`SetPieceBlue`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SetPieceKind {
+    #[default]
+    None = 0,
+    ThrowIn = 1,
+    CornerKick = 2,
+    GoalKick = 3,
+    OffsideFreeKick = 4,
 }
 
 /// Team identifier (0 = Red / Left, 1 = Blue / Right).
@@ -557,6 +573,12 @@ pub struct ObservationSnapshot {
     pub goal_half_height: f32,
     pub goal_depth: f32,
     pub kickoff_radius: f32,
+    pub soccer_rules_enabled: bool,
+    pub goal_box_depth: f32,
+    pub goal_box_half_height: f32,
+    pub set_piece_kind: SetPieceKind,
+    pub set_piece_spot: [f32; 2],
+    pub set_piece_barrier_radius: f32,
     pub ball: EntityObservation,
     pub active_players: usize,
     pub players: [PlayerObservation; MAX_PLAYERS],

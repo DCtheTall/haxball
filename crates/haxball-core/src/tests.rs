@@ -6,7 +6,7 @@ use crate::stadium::StadiumConfig;
 use crate::state::GameState;
 use crate::types::{
     collision_flags, ArcGeometry, Disk, GamePhase, Plane, PlayerAttributes, PlayerInput, Segment,
-    StatWeights, Team,
+    StatWeights, Team, MAX_PLAYERS,
 };
 
 #[test]
@@ -299,7 +299,7 @@ fn snapshot_load_validates_errors_and_clears_inactive_slots() {
     bad_team[12] = 0; // team_size byte
     assert_eq!(target.load_bytes(&bad_team), Err("invalid team size"));
 
-    bad_team[12] = 9;
+    bad_team[12] = (MAX_PLAYERS / 2 + 1) as u8;
     assert_eq!(target.load_bytes(&bad_team), Err("invalid team size"));
 
     // Load 1v1 snapshot into a 2v2 state and verify inactive slots are cleared cleanly
@@ -1106,4 +1106,190 @@ fn hxb3_snapshot_roundtrip_preserves_omega_and_curve() {
     assert_eq!(restored.ball.omega, -0.73);
     assert_eq!(restored.kick_curve_armed[0], -85);
     assert_eq!(restored.state_hash(), s.state_hash());
+}
+
+#[test]
+fn soccer_preset_11v11_dimensions_and_consistent_stamina() {
+    let huge = StadiumConfig::huge();
+    let soccer = StadiumConfig::soccer();
+    assert!(soccer.soccer_rules_enabled);
+    assert_eq!(soccer.pitch_half_width, 1200.0);
+    assert_eq!(soccer.pitch_half_height, 600.0);
+    assert_eq!(soccer.goal_half_height, 135.0);
+    assert_eq!(soccer.set_piece_barrier_radius, 150.0);
+    assert_eq!(soccer.match_duration_ticks, 32_400); // 9 minutes at 60Hz
+    // Stamina parameters must remain identical to 5v5 huge/classic
+    assert_eq!(soccer.sprint_drain_per_tick, huge.sprint_drain_per_tick);
+    assert_eq!(soccer.move_stamina_delta_per_tick, huge.move_stamina_delta_per_tick);
+    assert_eq!(soccer.idle_regen_per_tick, huge.idle_regen_per_tick);
+    assert_eq!(soccer.kick_stamina_costs, huge.kick_stamina_costs);
+    assert_eq!(soccer.min_fatigue_accel_mult, huge.min_fatigue_accel_mult);
+    assert_eq!(soccer.min_fatigue_kick_mult, huge.min_fatigue_kick_mult);
+
+    let s = GameState::with_config(7, 11, soccer);
+    assert_eq!(s.team_size, 11);
+    assert_eq!(s.active_players, 22);
+    // Verify all 22 players spawn cleanly inside the pitch with no overlaps
+    for i in 0..22 {
+        assert!(s.players[i].pos.x.abs() < soccer.pitch_half_width);
+        assert!(s.players[i].pos.y.abs() < soccer.pitch_half_height);
+        for j in (i + 1)..22 {
+            let d = (s.players[i].pos - s.players[j].pos).length();
+            assert!(d > soccer.player_radius * 2.0, "overlap between {i} and {j}: d={d}");
+        }
+    }
+}
+
+#[test]
+fn soccer_throw_in_sideline_tangent_and_hard_enforced_barrier() {
+    let cfg = StadiumConfig::soccer();
+    let mut s = GameState::with_config(1, 3, cfg);
+    s.phase = GamePhase::Playing;
+    s.last_touch_team = Some(Team::Red);
+    // Drive ball upward across the top sideline (y = -600) at x = 200
+    s.ball.pos = Vec2::new(200.0, -595.0);
+    s.ball.vel = Vec2::new(0.0, -20.0);
+    // Put a Red player right near the exit spot to verify hard barrier enforcement
+    s.players[1].pos = Vec2::new(200.0, -560.0);
+    s.players[1].vel = Vec2::new(0.0, -4.0);
+    // Put a Blue player clear of the exit path so Blue can take the throw-in after OOB
+    s.players[4].pos = Vec2::new(260.0, -615.0);
+
+    let idle = [PlayerInput::default(); MAX_PLAYERS];
+    s.step(&idle);
+
+    assert_eq!(s.phase, GamePhase::SetPieceBlue);
+    assert_eq!(s.set_piece_kind, crate::SetPieceKind::ThrowIn);
+    assert!((s.ball.pos.x - 200.0).abs() < 1e-2, "ball_x={}", s.ball.pos.x);
+    assert!((s.ball.pos.y - (-cfg.pitch_half_height)).abs() < 1e-3);
+    assert_eq!(s.throw_in_count, [0, 1]);
+
+    // Hard-enforced minimum distance: Red player (opposing team) must be pushed >= barrier + r
+    let min_dist = cfg.set_piece_barrier_radius + cfg.player_radius;
+    let red_dist = (s.players[1].pos - s.set_piece_spot).length();
+    assert!(
+        red_dist >= min_dist - 1e-3,
+        "opposing Red player encroached: dist={red_dist} < {min_dist}"
+    );
+
+    // Even if Red tries to sprint straight into the throw-in spot for 30 ticks, barrier holds!
+    let mut rush = [PlayerInput::default(); MAX_PLAYERS];
+    rush[1] = PlayerInput::new(PlayerInput::UP | PlayerInput::KICK);
+    for _ in 0..30 {
+        s.step(&rush);
+        assert_eq!(s.phase, GamePhase::SetPieceBlue);
+        let d = (s.players[1].pos - s.set_piece_spot).length();
+        assert!(d >= min_dist - 1e-2, "Red breached barrier: d={d} < {min_dist}");
+    }
+
+    // Now position Blue player 4 behind the throw-in spot and kick it back into play
+    s.players[4].pos = Vec2::new(200.0, -cfg.pitch_half_height - 27.0);
+    let mut kick_in = [PlayerInput::default(); MAX_PLAYERS];
+    kick_in[4] = PlayerInput::new(PlayerInput::DOWN | PlayerInput::KICK);
+    s.step(&kick_in);
+    assert_eq!(s.phase, GamePhase::Playing);
+    assert_eq!(s.set_piece_kind, crate::SetPieceKind::None);
+    assert!(s.ball.vel.y > 1.0);
+}
+
+#[test]
+fn soccer_corner_kick_and_goal_kick_rules() {
+    let cfg = StadiumConfig::soccer();
+
+    // 1. Corner kick: Red (defending left goal) touches last -> ball crosses left endline above goal
+    let mut s_corner = GameState::with_config(2, 3, cfg);
+    s_corner.phase = GamePhase::Playing;
+    s_corner.last_touch_team = Some(Team::Red);
+    s_corner.ball.pos = Vec2::new(-1195.0, -300.0);
+    s_corner.ball.vel = Vec2::new(-25.0, 0.0);
+    s_corner.step(&[PlayerInput::default(); MAX_PLAYERS]);
+
+    assert_eq!(s_corner.phase, GamePhase::SetPieceBlue);
+    assert_eq!(s_corner.set_piece_kind, crate::SetPieceKind::CornerKick);
+    assert_eq!(s_corner.ball.pos, Vec2::new(-cfg.pitch_half_width, -cfg.pitch_half_height));
+    assert_eq!(s_corner.corner_count, [0, 1]);
+
+    // 2. Goal kick: Blue (striking left goal) touches last -> ball crosses left endline below goal
+    let mut s_gk = GameState::with_config(3, 3, cfg);
+    s_gk.phase = GamePhase::Playing;
+    s_gk.last_touch_team = Some(Team::Blue);
+    s_gk.ball.pos = Vec2::new(-1195.0, 260.0);
+    s_gk.ball.vel = Vec2::new(-25.0, 0.0);
+    s_gk.step(&[PlayerInput::default(); MAX_PLAYERS]);
+
+    assert_eq!(s_gk.phase, GamePhase::SetPieceRed);
+    assert_eq!(s_gk.set_piece_kind, crate::SetPieceKind::GoalKick);
+    let expected_spot = Vec2::new(
+        -cfg.pitch_half_width + cfg.goal_box_depth,
+        cfg.goal_box_half_height,
+    );
+    assert_eq!(s_gk.ball.pos, expected_spot);
+    assert_eq!(s_gk.goal_kick_count, [1, 0]);
+    // Goalie (slot 0) is placed behind the ball and is sole legal kicker
+    assert!(s_gk.players[0].pos.x < expected_spot.x);
+
+    // Non-GK Red teammate cannot take the goal kick
+    s_gk.players[1].pos = expected_spot + Vec2::new(0.0, 18.0);
+    let mut non_gk_kick = [PlayerInput::default(); MAX_PLAYERS];
+    non_gk_kick[1] = PlayerInput::new(PlayerInput::KICK);
+    s_gk.step(&non_gk_kick);
+    assert_eq!(s_gk.phase, GamePhase::SetPieceRed);
+
+    // Goalie (slot 0) takes the goal kick -> resumes Playing!
+    let mut gk_kick = [PlayerInput::default(); MAX_PLAYERS];
+    gk_kick[0] = PlayerInput::new(PlayerInput::KICK);
+    s_gk.step(&gk_kick);
+    assert_eq!(s_gk.phase, GamePhase::Playing);
+    assert!(s_gk.ball.vel.x > 1.0);
+}
+
+#[test]
+fn soccer_offside_called_on_active_involvement_and_exempt_on_throw_in() {
+    let cfg = StadiumConfig::soccer();
+    let mut s = GameState::with_config(4, 3, cfg);
+    s.phase = GamePhase::Playing;
+    // Blue players (slots 3, 4, 5): GK at +1100, defender at +500, midfielder at +100
+    // -> second-last Blue defender is at x = +500
+    s.players[3].pos = Vec2::new(1100.0, 0.0);
+    s.players[4].pos = Vec2::new(500.0, 0.0);
+    s.players[5].pos = Vec2::new(100.0, 200.0);
+    // Red passer (slot 1) at (+200, 0), ball at (+220, 0)
+    // Red striker (slot 2) is OFFSIDE at (+650, 0) (in Blue half, ahead of ball & 2nd-last def +500)
+    s.players[0].pos = Vec2::new(-1000.0, 0.0);
+    s.players[1].pos = Vec2::new(200.0, 0.0);
+    s.players[2].pos = Vec2::new(650.0, 0.0);
+    s.ball.pos = Vec2::new(220.0, 0.0);
+    s.ball.vel = Vec2::ZERO;
+
+    // Red slot 1 kicks the ball forward -> slot 2 is flagged offside, but play continues until involvement
+    let mut pass_in = [PlayerInput::default(); MAX_PLAYERS];
+    pass_in[1] = PlayerInput::new(PlayerInput::KICK);
+    s.step(&pass_in);
+    assert_eq!(s.phase, GamePhase::Playing);
+    assert!(s.offside_flagged[2], "striker ahead of 2nd-last defender must be flagged");
+    assert!(!s.offside_flagged[1]);
+
+    // Move ball next to flagged striker slot 2 and have slot 2 kick it -> OFFSIDE CALLED!
+    s.ball.pos = s.players[2].pos + Vec2::new(20.0, 0.0);
+    s.ball.vel = Vec2::ZERO;
+    let mut touch_in = [PlayerInput::default(); MAX_PLAYERS];
+    touch_in[2] = PlayerInput::new(PlayerInput::KICK);
+    s.step(&touch_in);
+
+    assert_eq!(s.phase, GamePhase::SetPieceBlue);
+    assert_eq!(s.set_piece_kind, crate::SetPieceKind::OffsideFreeKick);
+    assert_eq!(s.offside_count, [1, 0]);
+    // Opposing Red striker must immediately be pushed outside the free-kick barrier
+    let min_dist = cfg.set_piece_barrier_radius + cfg.player_radius;
+    assert!((s.players[2].pos - s.set_piece_spot).length() >= min_dist - 1e-2);
+
+    // FIFA Law 11 Exception: No offside directly from a Throw-In!
+    s.enter_set_piece(crate::SetPieceKind::ThrowIn, Team::Red, Vec2::new(300.0, -cfg.pitch_half_height));
+    s.players[1].pos = Vec2::new(300.0, -cfg.pitch_half_height - 20.0);
+    s.players[2].pos = Vec2::new(800.0, -200.0); // ahead of all Blue defenders
+    let mut throw_in = [PlayerInput::default(); MAX_PLAYERS];
+    throw_in[1] = PlayerInput::new(PlayerInput::KICK);
+    s.step(&throw_in);
+    assert_eq!(s.phase, GamePhase::Playing);
+    assert!(!s.offside_flagged[2], "no offside directly from a throw-in");
 }
