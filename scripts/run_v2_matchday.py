@@ -40,6 +40,7 @@ def run_half_batch(
     curve_shots: bool = False,
     player_stats: bool = False,
     open_stats: bool = False,
+    soccer_rules: bool = False,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     red_cmd = shlex.join([str(PYTHON_BIN), red_bot])
@@ -75,6 +76,8 @@ def run_half_batch(
         cmd.append("--player-stats")
     if open_stats:
         cmd.append("--open-stats")
+    if soccer_rules:
+        cmd.append("--soccer-rules")
 
     proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -150,19 +153,23 @@ def cmd_matchday(args) -> None:
 
         h1_stats = run_half_batch(
             a_bot, b_bot, n_matches, seed_h1, args.max_ticks, args.timeout_ms,
-            h1_dir, fix_dir / "half1_stats.json", jitter=args.jitter,
+            h1_dir, fix_dir / "half1_stats.json", preset=args.preset, team_size=args.team_size,
+            jitter=args.jitter,
             save_replays="goals", stamina_kick=args.stamina_kick,
             stamina=args.stamina, variable_kick=args.variable_kick,
             curve_shots=args.curve_shots,
             player_stats=args.player_stats, open_stats=args.open_stats,
+            soccer_rules=args.soccer_rules,
         )
         h2_stats = run_half_batch(
             b_bot, a_bot, n_matches, seed_h2, args.max_ticks, args.timeout_ms,
-            h2_dir, fix_dir / "half2_stats.json", jitter=args.jitter,
+            h2_dir, fix_dir / "half2_stats.json", preset=args.preset, team_size=args.team_size,
+            jitter=args.jitter,
             save_replays="goals", stamina_kick=args.stamina_kick,
             stamina=args.stamina, variable_kick=args.variable_kick,
             curve_shots=args.curve_shots,
             player_stats=args.player_stats, open_stats=args.open_stats,
+            soccer_rules=args.soccer_rules,
         )
 
         h1_list = h1_stats["matches"]
@@ -462,19 +469,23 @@ def cmd_knockout(args) -> None:
 
         h1_stats = run_half_batch(
             a_bot, b_bot, args.series_matches, seed_h1, args.max_ticks, args.timeout_ms,
-            h1_dir, tie_dir / "reg_half1_stats.json", jitter=args.jitter,
+            h1_dir, tie_dir / "reg_half1_stats.json", preset=args.preset, team_size=args.team_size,
+            jitter=args.jitter,
             save_replays="goals", stamina_kick=args.stamina_kick,
             stamina=args.stamina, variable_kick=args.variable_kick,
             curve_shots=args.curve_shots,
             player_stats=args.player_stats, open_stats=args.open_stats,
+            soccer_rules=args.soccer_rules,
         )
         h2_stats = run_half_batch(
             b_bot, a_bot, args.series_matches, seed_h2, args.max_ticks, args.timeout_ms,
-            h2_dir, tie_dir / "reg_half2_stats.json", jitter=args.jitter,
+            h2_dir, tie_dir / "reg_half2_stats.json", preset=args.preset, team_size=args.team_size,
+            jitter=args.jitter,
             save_replays="goals", stamina_kick=args.stamina_kick,
             stamina=args.stamina, variable_kick=args.variable_kick,
             curve_shots=args.curve_shots,
             player_stats=args.player_stats, open_stats=args.open_stats,
+            soccer_rules=args.soccer_rules,
         )
         for m_idx in range(args.series_matches):
             h1_m = h1_stats["matches"][m_idx]
@@ -519,19 +530,23 @@ def cmd_knockout(args) -> None:
 
             h1_stats = run_half_batch(
                 a_bot, b_bot, 1, seed_h1, args.max_ticks, args.timeout_ms,
-                h1_dir, tie_dir / f"tb{tb_round:02d}_half1_stats.json", jitter=args.jitter,
+                h1_dir, tie_dir / f"tb{tb_round:02d}_half1_stats.json",
+                preset=args.preset, team_size=args.team_size, jitter=args.jitter,
                 stamina_kick=args.stamina_kick,
                 stamina=args.stamina, variable_kick=args.variable_kick,
                 curve_shots=args.curve_shots,
                 player_stats=args.player_stats, open_stats=args.open_stats,
+                soccer_rules=args.soccer_rules,
             )
             h2_stats = run_half_batch(
                 b_bot, a_bot, 1, seed_h2, args.max_ticks, args.timeout_ms,
-                h2_dir, tie_dir / f"tb{tb_round:02d}_half2_stats.json", jitter=args.jitter,
+                h2_dir, tie_dir / f"tb{tb_round:02d}_half2_stats.json",
+                preset=args.preset, team_size=args.team_size, jitter=args.jitter,
                 stamina_kick=args.stamina_kick,
                 stamina=args.stamina, variable_kick=args.variable_kick,
                 curve_shots=args.curve_shots,
                 player_stats=args.player_stats, open_stats=args.open_stats,
+                soccer_rules=args.soccer_rules,
             )
             h1_m = h1_stats["matches"][0]
             h2_m = h2_stats["matches"][0]
@@ -629,7 +644,10 @@ def main() -> None:
     p_md.add_argument("--variable-kick", action="store_true", default=False)
     p_md.add_argument("--curve-shots", action="store_true", default=False)
     p_md.add_argument("--player-stats", action="store_true", default=False)
+    p_md.add_argument("--preset", default="huge")
+    p_md.add_argument("--team-size", type=int, default=5)
     p_md.add_argument("--open-stats", action="store_true", default=False)
+    p_md.add_argument("--soccer-rules", action="store_true", default=False)
     p_md.set_defaults(func=cmd_matchday)
 
     p_st = sub.add_parser("standings", help="Compute FIFA group stage standings from completed matchdays")
@@ -650,7 +668,10 @@ def main() -> None:
     p_ko.add_argument("--variable-kick", action="store_true", default=False)
     p_ko.add_argument("--curve-shots", action="store_true", default=False)
     p_ko.add_argument("--player-stats", action="store_true", default=False)
+    p_ko.add_argument("--preset", default="huge")
+    p_ko.add_argument("--team-size", type=int, default=5)
     p_ko.add_argument("--open-stats", action="store_true", default=False)
+    p_ko.add_argument("--soccer-rules", action="store_true", default=False)
     p_ko.set_defaults(func=cmd_knockout)
 
     args = parser.parse_args()
