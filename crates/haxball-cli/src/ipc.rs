@@ -46,6 +46,8 @@ pub struct IpcPlayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_stamina: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_offside_flagged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attributes: Option<ReplayPlayerAttributes>,
 }
 
@@ -67,6 +69,15 @@ pub struct IpcMatchState {
     /// Active set-piece ball spot `[x, y]` (present when a set piece is active).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_piece_spot: Option<[f32; 2]>,
+    /// Last team that touched the ball (`0` = Red, `1` = Blue; present when `soccer_rules_enabled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_touch_team: Option<u8>,
+    /// True if the most recent restart kick was offside-exempt (ThrowIn/CornerKick/GoalKick).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_offside_restart: Option<bool>,
+    /// Slot index (`0..team_size`) restricted to taking the current set piece (e.g. `0` on GoalKick).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_piece_kicker_slot: Option<u8>,
     pub players: Vec<IpcPlayer>,
 }
 
@@ -253,6 +264,11 @@ fn snapshot_to_ipc(
                 } else {
                     None
                 },
+                is_offside_flagged: if obs.soccer_rules_enabled && p.is_offside_flagged {
+                    Some(true)
+                } else {
+                    None
+                },
                 attributes: if show_attrs {
                     Some(ReplayPlayerAttributes::from(p.attributes))
                 } else {
@@ -289,6 +305,21 @@ fn snapshot_to_ipc(
         } else {
             None
         },
+        last_touch_team: if obs.soccer_rules_enabled {
+            obs.last_touch_team.map(|t| t as u8)
+        } else {
+            None
+        },
+        no_offside_restart: if obs.soccer_rules_enabled && obs.no_offside_restart {
+            Some(true)
+        } else {
+            None
+        },
+        set_piece_kicker_slot: if obs.soccer_rules_enabled {
+            obs.set_piece_kicker_slot
+        } else {
+            None
+        },
         players,
     }
 }
@@ -313,6 +344,7 @@ fn ipc_to_snapshot(
         max_stamina: 1.0,
         last_kick_power: 0,
         stamina_state: 0,
+        is_offside_flagged: false,
         attributes: PlayerAttributes::default(),
     }; MAX_PLAYERS];
 
@@ -337,6 +369,7 @@ fn ipc_to_snapshot(
             max_stamina: p.max_stamina.unwrap_or(attrs.max_stamina),
             last_kick_power: 0,
             stamina_state: 0,
+            is_offside_flagged: p.is_offside_flagged.unwrap_or(false),
             attributes: attrs,
         };
     }
@@ -376,6 +409,9 @@ fn ipc_to_snapshot(
         set_piece_kind,
         set_piece_spot: st.set_piece_spot.unwrap_or([0.0, 0.0]),
         set_piece_barrier_radius: cfg.set_piece_barrier_radius,
+        last_touch_team: st.last_touch_team.map(|t| if t == 0 { Team::Red } else { Team::Blue }),
+        no_offside_restart: st.no_offside_restart.unwrap_or(false),
+        set_piece_kicker_slot: st.set_piece_kicker_slot,
         ball: EntityObservation {
             x: st.ball[0],
             y: st.ball[1],

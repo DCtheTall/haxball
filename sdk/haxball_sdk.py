@@ -1,31 +1,38 @@
-"""Strategy-neutral Python SDK for HaxBall AI Tournaments (v8+, forked from v7).
+"""Strategy-neutral Python SDK for HaxBall AI Tournaments (v9+, 5v5 & 11v11).
 
-Upgraded with every empirical performance, kinematics, scouting, and RL lesson
-from Tournament v7 (`bots/tournament_v7/SDK_RETROSPECTIVE.md`):
+Upgraded with every empirical performance, kinematics, scouting, RL, and
+11v11 outdoor soccer lesson from Tournaments v7 and v8:
 
   - **Zero-Allocation 60 FPS IPC (`run_bot`)**: Reuses `CanonicalState`,
     `BallView`, and `PlayerView` instances in-place per `match_id`, caches
     immutable `PlayerAttributes` once on `InitConfig.my_attrs`, runs
-    `gc.collect(0)` cleanly on `reset_matches`, supports optional `orjson`
+    `gc.collect(0)` cleanly on `reset_matches`, supports `orjson`
     serialization, and exposes `cfg.batch_elapsed_ms()` for budget-safe
     degradation under host load.
-  - **Automatic Canonical `+X` Mirroring**: Transparently mirrors positions,
-    velocities, `ball.omega`, `scores`, `phase` flags, output `inputs`
-    (`MIRROR_LUT`), and output `curves` when playing Blue.
+  - **Automatic Canonical `+X` Mirroring & Outdoor Rules (`v0.9.0`)**:
+    Transparently mirrors positions, velocities, `ball.omega`, `scores`,
+    `phase` flags, `last_touch_team`, `set_piece_spot`, output `inputs`
+    (`MIRROR_LUT`), and output `curves` when playing Blue. Exposes engine
+    `PlayerView.is_offside_flagged`, `CanonicalState.no_offside_restart`,
+    `CanonicalState.set_piece_kicker_slot`, `state.offside_line_x()`, and
+    `state.defensive_offside_line_x()`.
   - **Exact `crates/haxball-core` Physics & 6-Stat Resolver**: Constants,
     water-filling `normalize_stat_weights`, `resolve_player_stats` (with
     `0.195` compound sprint cap), and `validate_roster`.
-  - **High-Speed Kinematics & Geometry**:
-    - Preallocated `BallPredictor` with interior fast-path, stateless
-      `predict_shot_arc` (stride 2–4 Magnus + wall-english shot/bank tracer),
-      and `predict_to_x` (goal-line/plane crossing solver).
-    - Table-backed O(N) `time_to_intercept_traj` (scanning predicted ball
-      trajectories) + static `time_to_intercept`.
-    - Velocity-matched `steer_to_point(..., tvx=0.0, tvy=0.0, deadband=0.0)`.
+  - **High-Speed Kinematics & Outdoor Geometry (`v0.9.0`)**:
+    - Preallocated `BallPredictor` with interior fast-path, `stop_on_oob`,
+      stateless `predict_shot_arc(..., walls=...)` (auto-disables wall banks
+      under `--soccer-rules`), curve-aware `predict_outdoor_shot` (checks
+      obstacles along the actual curved Magnus path), and `predict_to_x`.
+    - Table-backed O(N) `time_to_intercept_traj`, `batch_time_to_intercept_traj`,
+      and static `time_to_intercept`.
+    - Velocity-matched `steer_to_point`, tangential `steer_around_circle`,
+      and 2-stage collision-free `safe_set_piece_approach`.
     - Bounding-box-filtered multi-obstacle `lane_min_clearance`.
     - Exact Stage-2 `can_kick` and `compute_kick_velocity`.
   - **Scouting & RL / Neural Bot Primitives**:
-    - Official `decode_replay_keyframe(state_b64)` for `HXB1`/`HXB2`/`HXB3`.
+    - Official `decode_replay_keyframe(state_b64)` for `HXB1`/`HXB2`/`HXB3`
+      and `decode_input_bits(bits)`.
     - Strategy-neutral `extract_canonical_features(state, cfg)` flat normalized
       observation vector and `decode_discrete_action` for RL/neural policies.
 
@@ -50,7 +57,7 @@ try:
 except ImportError:
     _orjson = None
 
-SDK_VERSION = "0.8.0"
+SDK_VERSION = "0.9.0"
 
 # ---------------------------------------------------------------------------
 # Input bitmasks & kick power tiers (crates/haxball-core/src/types.rs)
@@ -547,6 +554,7 @@ class PlayerView:
         "kick_cooldown",
         "stamina",
         "max_stamina",
+        "is_offside_flagged",
         "attributes",
     )
 
@@ -565,6 +573,7 @@ class PlayerView:
         kick_cooldown: int = 0,
         stamina: float = 1.0,
         max_stamina: float = 1.0,
+        is_offside_flagged: bool = False,
         attributes: PlayerAttributes | None = None,
     ) -> None:
         self.id = pid
@@ -580,6 +589,7 @@ class PlayerView:
         self.kick_cooldown = kick_cooldown
         self.stamina = stamina
         self.max_stamina = max_stamina
+        self.is_offside_flagged = is_offside_flagged
         self.attributes = attributes
 
     @property
@@ -623,6 +633,9 @@ class CanonicalState:
         "set_piece_kind",
         "set_piece_spot_x",
         "set_piece_spot_y",
+        "last_touch_team",
+        "no_offside_restart",
+        "set_piece_kicker_slot",
         "is_playing",
         "is_goal_scored",
         "is_finished",
@@ -647,6 +660,9 @@ class CanonicalState:
         self.set_piece_kind: int = SET_PIECE_NONE
         self.set_piece_spot_x: float = 0.0
         self.set_piece_spot_y: float = 0.0
+        self.last_touch_team: int | None = None
+        self.no_offside_restart: bool = False
+        self.set_piece_kicker_slot: int | None = None
         self.is_playing: bool = True
         self.is_goal_scored: bool = False
         self.is_finished: bool = False
@@ -659,6 +675,53 @@ class CanonicalState:
 
         if raw is not None:
             self.update_from_raw(raw, cfg)
+
+    @property
+    def is_offside_exempt_restart(self) -> bool:
+        """True if offside cannot be called on the active or most-recent restart."""
+        return self.no_offside_restart or self.set_piece_kind in (
+            SET_PIECE_THROW_IN,
+            SET_PIECE_CORNER_KICK,
+            SET_PIECE_GOAL_KICK,
+        )
+
+    def offside_line_x(self) -> float:
+        """Exact canonical FIFA Law 11 attacking offside line `max(0.0, ball.x, second_last_opp_x)`."""
+        max1 = -1e9
+        max2 = -1e9
+        for op in self.opp_players:
+            ox = op.x
+            if ox > max1:
+                max2 = max1
+                max1 = ox
+            elif ox > max2:
+                max2 = ox
+        line = 0.0
+        bx = self.ball.x
+        if bx > line:
+            line = bx
+        if max2 > line:
+            line = max2
+        return line
+
+    def defensive_offside_line_x(self) -> float:
+        """Exact canonical defensive offside line `min(0.0, ball.x, second_last_my_x)`."""
+        min1 = 1e9
+        min2 = 1e9
+        for mp in self.my_players:
+            mx = mp.x
+            if mx < min1:
+                min2 = min1
+                min1 = mx
+            elif mx < min2:
+                min2 = mx
+        line = 0.0
+        bx = self.ball.x
+        if bx < line:
+            line = bx
+        if min2 < line:
+            line = min2
+        return line
 
     def update_from_raw(self, raw: dict[str, Any], cfg: InitConfig) -> None:
         """Update all fields in-place from a raw `IpcMatchState` dict (zero per-tick allocations)."""
@@ -695,6 +758,16 @@ class CanonicalState:
         else:
             self.set_piece_spot_x = 0.0
             self.set_piece_spot_y = 0.0
+
+        raw_ltt = raw.get("lastTouchTeam")
+        if raw_ltt is None:
+            self.last_touch_team = None
+        else:
+            ltt_int = int(raw_ltt)
+            self.last_touch_team = (1 - ltt_int) if is_blue else ltt_int
+        self.no_offside_restart = bool(raw.get("noOffsideRestart", False))
+        raw_ks = raw.get("setPieceKickerSlot")
+        self.set_piece_kicker_slot = int(raw_ks) if raw_ks is not None else None
 
         self.is_playing = phase == PHASE_PLAYING
         self.is_goal_scored = phase == PHASE_GOAL_SCORED
@@ -756,6 +829,7 @@ class CanonicalState:
                     kick_cooldown=int(p["kickCooldown"]),
                     stamina=stam,
                     max_stamina=max_stam,
+                    is_offside_flagged=bool(p.get("isOffsideFlagged", False)),
                     attributes=attrs,
                 )
                 self.all_players.append(pv)
@@ -778,6 +852,7 @@ class CanonicalState:
                 stam_raw = p.get("stamina")
                 if stam_raw is not None:
                     pv.stamina = float(stam_raw)
+                pv.is_offside_flagged = bool(p.get("isOffsideFlagged", False))
 
 
 # ---------------------------------------------------------------------------
@@ -811,6 +886,7 @@ class BallPredictor:
         "wall_spin_retention",
         "wall_english_coef",
         "collision_iterations",
+        "soccer_rules_enabled",
         "xs",
         "ys",
         "vxs",
@@ -868,6 +944,7 @@ class BallPredictor:
         self.wall_spin_retention = wall_spin_retention
         self.wall_english_coef = wall_english_coef
         self.collision_iterations = collision_iterations
+        self.soccer_rules_enabled = soccer_rules_enabled
 
         buf_len = max_ticks + 1
         self.xs: list[float] = [0.0] * buf_len
@@ -913,6 +990,7 @@ class BallPredictor:
         ticks: int | None = None,
         *,
         stop_on_goal: bool = False,
+        stop_on_oob: bool = False,
     ) -> int:
         """Exact 1-tick rollout into `self.xs/ys/vxs/vys/omegas[0..=n]`."""
         n_ticks = self.max_ticks if ticks is None else min(ticks, self.max_ticks)
@@ -1103,6 +1181,11 @@ class BallPredictor:
 
             if stop_on_goal and (-gh <= y <= gh) and (x > goal_x or x < -goal_x):
                 break
+            if stop_on_oob and self.soccer_rules_enabled:
+                if y > ph + r or y < -(ph + r):
+                    break
+                if (x > goal_x or x < -goal_x) and (y > gh or y < -gh):
+                    break
 
         self.count = sim_ticks
         return sim_ticks
@@ -1118,21 +1201,25 @@ class BallPredictor:
         stride: int = 3,
         max_ticks: int = 72,
         target_x: float | None = None,
+        walls: bool | None = None,
     ) -> tuple[bool, float, float, int, int]:
-        """Fast stateless macro-step Magnus & wall-english shot/bank tracer.
+        """Fast stateless macro-step Magnus & (optional) wall-english shot tracer.
 
-        Does NOT overwrite `self.xs/ys`. Returns:
-        `(hit_goal, end_x, end_y, end_tick, bounces)` where `hit_goal` is True
-        if the ball crosses `x >= target_x` (default `self.pw`) within
-        `[-gh + r, +gh - r]` before `max_ticks`.
+        Does NOT overwrite `self.xs/ys`. When `walls` is `None`, automatically
+        disables wall bounces if `self.soccer_rules_enabled` is True (outdoor mode),
+        terminating immediately on sideline or endline OOB instead of bouncing.
+        Returns `(hit_goal, end_x, end_y, end_tick, bounces)`.
         """
         pw = self.pw
         ph = self.ph
         gh = self.gh
         r = self.ball_radius
         gx = pw if target_x is None else target_x
+        use_walls = (not self.soccer_rules_enabled) if walls is None else walls
         top_lim = -ph + r
         bot_lim = ph - r
+        oob_y = ph + r
+        oob_left = -pw - r
         mouth_lim = gh - r - 1.0
         rest = self.ball_b_coef  # wall b_coef = 1.0
         curve_on = self.curve_enabled
@@ -1165,8 +1252,11 @@ class BallPredictor:
             y += vy * stride
             t += stride
 
-            # Sideline wall bounce with exact wall english
-            if y < top_lim:
+            # Sideline handling: OOB termination (outdoor) vs wall-english bounce (indoor)
+            if not use_walls:
+                if y < -oob_y or y > oob_y or x < oob_left:
+                    return False, x, y, t, bounces
+            elif y < top_lim:
                 y = top_lim + (top_lim - y) * rest
                 if vy < 0.0:
                     pre_spd = _sqrt(vx * vx + vy * vy)
@@ -1194,6 +1284,8 @@ class BallPredictor:
                 cross_t = t - stride + int(round(frac * stride))
                 if -mouth_lim <= cross_y <= mouth_lim:
                     return True, gx, cross_y, max(1, cross_t), bounces
+                if not use_walls:
+                    return False, gx, cross_y, max(1, cross_t), bounces
                 # Hit endline outside goal mouth -> bounce back
                 x = gx - (x - gx) * rest
                 if vx > 0.0:
@@ -1216,6 +1308,118 @@ class BallPredictor:
                 break
 
         return False, x, y, t, bounces
+
+    def predict_outdoor_shot(
+        self,
+        bx: float,
+        by: float,
+        bvx: float,
+        bvy: float,
+        b_omega: float = 0.0,
+        obstacles: Sequence[PlayerView] | None = None,
+        *,
+        stride: int = 3,
+        max_ticks: int = 72,
+        target_x: float | None = None,
+        obstacle_radius: float = PLAYER_RADIUS,
+        exclude_slot: int | None = None,
+    ) -> tuple[bool, float, float, int, float]:
+        """Outdoor no-wall curved shot tracer with exact along-arc obstacle clearance.
+
+        Unlike straight-chord `lane_min_clearance`, evaluates every obstacle
+        against the actual curved Magnus path so banana shots bending around
+        defenders are scored accurately.
+
+        Returns `(hit_goal, end_x, end_y, end_tick, min_clearance)`.
+        """
+        pw = self.pw
+        ph = self.ph
+        gh = self.gh
+        r = self.ball_radius
+        gx = pw if target_x is None else target_x
+        oob_y = ph + r
+        oob_left = -pw - r
+        mouth_lim = gh - r - 1.0
+        comb_r = obstacle_radius + r
+        curve_on = self.curve_enabled
+        mag_c = self.magnus_coef * stride
+        damp_s = self.ball_damping ** stride
+        spin_damp_s = self.spin_damping ** stride
+        _sqrt = math.sqrt
+
+        obs_pts: list[tuple[float, float]] = []
+        if obstacles:
+            min_ox = bx - 30.0
+            max_ox = gx + 30.0
+            for o in obstacles:
+                if exclude_slot is not None and o.slot == exclude_slot:
+                    continue
+                if min_ox <= o.x <= max_ox:
+                    obs_pts.append((o.x, o.y))
+
+        x = bx
+        y = by
+        vx = bvx
+        vy = bvy
+        omega = b_omega if curve_on else 0.0
+        min_clr = 1e9
+        t = 0
+        steps = max_ticks // stride
+
+        for _ in range(steps):
+            px, py = x, y
+            if curve_on and omega != 0.0:
+                k = mag_c * omega
+                nvx = vx - k * vy
+                nvy = vy + k * vx
+                vx = nvx
+                vy = nvy
+
+            x += vx * stride
+            y += vy * stride
+            t += stride
+
+            if obs_pts:
+                seg_x = x - px
+                seg_y = y - py
+                seg_sq = seg_x * seg_x + seg_y * seg_y
+                inv_seg = 1.0 / seg_sq if seg_sq > 1e-12 else 0.0
+                for ox, oy in obs_pts:
+                    if inv_seg > 0.0:
+                        u = ((ox - px) * seg_x + (oy - py) * seg_y) * inv_seg
+                        if u < 0.0:
+                            u = 0.0
+                        elif u > 1.0:
+                            u = 1.0
+                        dx = ox - (px + seg_x * u)
+                        dy = oy - (py + seg_y * u)
+                    else:
+                        dx = ox - px
+                        dy = oy - py
+                    clr = _sqrt(dx * dx + dy * dy) - comb_r
+                    if clr < min_clr:
+                        min_clr = clr
+
+            if y < -oob_y or y > oob_y or x < oob_left:
+                return False, x, y, t, min_clr
+
+            if x >= gx and x > px:
+                frac = (gx - px) / (x - px)
+                cross_y = py + (y - py) * frac
+                cross_t = t - stride + int(round(frac * stride))
+                hit = -mouth_lim <= cross_y <= mouth_lim
+                return hit, gx, cross_y, max(1, cross_t), min_clr
+
+            vx *= damp_s
+            vy *= damp_s
+            if curve_on and omega != 0.0:
+                omega *= spin_damp_s
+                if -1e-6 < omega < 1e-6:
+                    omega = 0.0
+            if vx * vx + vy * vy < 0.04:
+                break
+
+        return False, x, y, t, min_clr
 
     def predict_to_x(
         self,
@@ -1589,6 +1793,163 @@ def lane_min_clearance(
             if best <= -radius:
                 return best
     return best
+
+
+def steer_around_circle(
+    px: float,
+    py: float,
+    pvx: float,
+    pvy: float,
+    tx: float,
+    ty: float,
+    ox: float,
+    oy: float,
+    avoid_radius: float,
+    *,
+    margin: float = 12.0,
+    damping: float = PLAYER_DAMPING,
+    deadband: float = 0.0,
+    sprint: bool = False,
+) -> int:
+    """Steer from `(px, py)` toward `(tx, ty)` while detouring tangentially around circle `(ox, oy, avoid_radius)`.
+
+    Useful for avoiding accidental ball bumps on set pieces (`avoid_radius = 27.0`)
+    and routing around opposing `150 + 15 = 165`-unit free-kick barrier rings.
+    """
+    clr = segment_circle_clearance(px, py, tx, ty, ox, oy, avoid_radius)
+    if clr >= 0.0:
+        return steer_to_point(
+            px, py, pvx, pvy, tx, ty,
+            damping=damping, deadband=deadband, sprint=sprint,
+        )
+
+    # Pick the tangent waypoint around `(ox, oy)` closer to the straight segment
+    dx = ox - px
+    dy = oy - py
+    d = math.hypot(dx, dy)
+    if d < 1e-6:
+        ux, uy = 1.0, 0.0
+    else:
+        ux, uy = dx / d, dy / d
+    detour_r = avoid_radius + margin
+    w1x, w1y = ox - uy * detour_r, oy + ux * detour_r
+    w2x, w2y = ox + uy * detour_r, oy - ux * detour_r
+    c1 = math.hypot(w1x - px, w1y - py) + math.hypot(tx - w1x, ty - w1y)
+    c2 = math.hypot(w2x - px, w2y - py) + math.hypot(tx - w2x, ty - w2y)
+    wx, wy = (w1x, w1y) if c1 <= c2 else (w2x, w2y)
+    return steer_to_point(
+        px, py, pvx, pvy, wx, wy,
+        damping=damping, deadband=0.0, sprint=sprint,
+    )
+
+
+def safe_set_piece_approach(
+    px: float,
+    py: float,
+    pvx: float,
+    pvy: float,
+    sx: float,
+    sy: float,
+    aim_ux: float,
+    aim_uy: float,
+    *,
+    stage_dist: float = 27.0,
+    align_dot: float = 0.85,
+    kick_range: float = PLAYER_RADIUS + BALL_RADIUS + KICK_MARGIN,
+    ball_avoid_radius: float = PLAYER_RADIUS + BALL_RADIUS + 4.0,
+    sprint: bool = False,
+) -> tuple[int, bool]:
+    """Collision-free 2-stage set-piece approach behind `(sx, sy)` along `(aim_ux, aim_uy)`.
+
+    Prevents accidental passive ball-bumps (which can nudge throw-ins or corners
+    back out of bounds) by detouring around the ball until aligned behind it.
+    Returns `(move_bits, ready_to_kick)`.
+    """
+    al = math.hypot(aim_ux, aim_uy)
+    if al > 1e-9:
+        ux, uy = aim_ux / al, aim_uy / al
+    else:
+        ux, uy = 1.0, 0.0
+
+    # Check if already in kick range AND aligned with desired inward kick vector
+    bx = sx - px
+    by = sy - py
+    bd = math.hypot(bx, by)
+    if bd <= kick_range and bd > 1e-6:
+        dot = (bx * ux + by * uy) / bd
+        if dot >= align_dot:
+            return INPUT_NONE, True
+
+    # Target staging point strictly behind the ball along `-aim`
+    tx = sx - ux * stage_dist
+    ty = sy - uy * stage_dist
+    bits = steer_around_circle(
+        px, py, pvx, pvy, tx, ty, sx, sy, ball_avoid_radius,
+        margin=10.0, deadband=0.0, sprint=sprint,
+    )
+    return bits, False
+
+
+def batch_time_to_intercept_traj(
+    players: Sequence[PlayerView],
+    xs: Sequence[float],
+    ys: Sequence[float],
+    count: int,
+    *,
+    sprinting: bool = False,
+    radius: float = PLAYER_RADIUS + BALL_RADIUS + KICK_MARGIN,
+    step: int = 1,
+    skip_slots: Sequence[int] = (),
+) -> tuple[int, int, float, float, int, int]:
+    """Single-pass O(P*N) intercept ranking for 11v11 rosters.
+
+    Returns `(best_slot, best_tti, best_ix, best_iy, second_slot, second_tti)`.
+    Uses `999` if no player can intercept within `count` ticks.
+    """
+    best_slot = -1
+    best_tti = 999
+    best_ix = xs[0]
+    best_iy = ys[0]
+    second_slot = -1
+    second_tti = 999
+
+    for p in players:
+        if skip_slots and p.slot in skip_slots:
+            continue
+        acc = p.effective_accel(sprinting=sprinting)
+        res = time_to_intercept_traj(
+            p.x, p.y, p.vx, p.vy, xs, ys, count,
+            accel=acc, radius=radius, step=step,
+        )
+        if res is None:
+            continue
+        t, ix, iy = res
+        if t < best_tti:
+            second_slot = best_slot
+            second_tti = best_tti
+            best_slot = p.slot
+            best_tti = t
+            best_ix = ix
+            best_iy = iy
+        elif t < second_tti:
+            second_slot = p.slot
+            second_tti = t
+
+    return best_slot, best_tti, best_ix, best_iy, second_slot, second_tti
+
+
+def decode_input_bits(bits: int) -> dict[str, Any]:
+    """Decode an 8-bit `PlayerInput` bitmask into readable flags & kick tier."""
+    b = bits & 0xFF
+    return {
+        "up": bool(b & INPUT_UP),
+        "down": bool(b & INPUT_DOWN),
+        "left": bool(b & INPUT_LEFT),
+        "right": bool(b & INPUT_RIGHT),
+        "kick": bool(b & INPUT_KICK),
+        "sprint": bool(b & INPUT_SPRINT),
+        "kickTier": (b & KICK_POWER_MASK) >> KICK_POWER_SHIFT,
+    }
 
 
 # ---------------------------------------------------------------------------

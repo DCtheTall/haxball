@@ -326,3 +326,86 @@ def test_v8_zero_alloc_and_shot_arc_performance() -> None:
             pred.predict_shot_arc(450.0, 120.0, 7.5, -1.5, c, stride=3, max_ticks=64)
     per_batch_ms = (time.perf_counter() - t0) * 1000.0 / 200.0
     assert per_batch_ms < 1.0, f"v8 batch-10 zero-alloc + 5 shot arcs too slow: {per_batch_ms:.3f} ms"
+
+
+def test_v9_outdoor_state_offside_and_set_piece_fields() -> None:
+    """v0.9.0 exposes engine offside flags, lastTouchTeam, noOffsideRestart, and offside lines."""
+    assert sdk.SDK_VERSION == "0.9.0"
+    cfg_blue = sdk.InitConfig({
+        "team": 1, "teamSize": 11, "batchSize": 1,
+        "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0, "goalHalfHeight": 135.0,
+        "soccerRulesEnabled": True, "curveShotsEnabled": True, "staminaEnabled": True,
+    })
+    raw = {
+        "matchId": 0, "tick": 100, "phase": sdk.PHASE_SET_PIECE_BLUE, "scores": [1, 2],
+        "ball": [-1090.0, 190.0, 0.0, 0.0, 10.0], "ballOmega": 0.0,
+        "setPieceKind": sdk.SET_PIECE_GOAL_KICK, "setPieceSpot": [-1090.0, 190.0],
+        "lastTouchTeam": 0,  # Red touched it -> opponent for Blue (canonical 1)
+        "noOffsideRestart": True,
+        "setPieceKickerSlot": 0,
+        "players": [
+            {"id": i, "team": 0 if i < 11 else 1,
+             "x": (-1100.0 + i * 100.0) if i < 11 else (1100.0 - (i - 11) * 100.0),
+             "y": 0.0, "vx": 0.0, "vy": 0.0, "radius": 15.0,
+             "isKicking": False, "kickCooldown": 0, "stamina": 1.0,
+             "isOffsideFlagged": (i == 21)}
+            for i in range(22)
+        ],
+    }
+    st = sdk.CanonicalState(raw, cfg_blue)
+    assert st.is_our_set_piece is True
+    assert st.set_piece_kind == sdk.SET_PIECE_GOAL_KICK
+    assert st.last_touch_team == 1  # mirrored for Blue
+    assert st.no_offside_restart is True
+    assert st.is_offside_exempt_restart is True
+    assert st.set_piece_kicker_slot == 0
+    assert st.my_players[10].is_offside_flagged is True
+    assert st.my_players[0].is_offside_flagged is False
+    # For Blue, Red players at x=-1100..-100 mirror to +1100..+100; 2nd last opp is +1000, ball is +1090
+    assert math.isclose(st.offside_line_x(), 1090.0, abs_tol=1e-4)
+    assert st.defensive_offside_line_x() <= 0.0
+
+
+def test_v9_outdoor_shot_arc_no_walls_and_curve_clearance() -> None:
+    """Outdoor predict_shot_arc aborts on OOB (no bank bounce), and predict_outdoor_shot checks along the curve."""
+    cfg_out = sdk.InitConfig({
+        "team": 0, "teamSize": 11, "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0,
+        "goalHalfHeight": 135.0, "soccerRulesEnabled": True, "curveShotsEnabled": True,
+    })
+    pred_out = sdk.BallPredictor(cfg_out, max_ticks=90)
+    # Shot aimed steeply into sideline -> must terminate OOB (0 bounces, hit=False)
+    hit, ex, ey, et, bounces = pred_out.predict_shot_arc(900.0, 560.0, 6.0, 5.0, 0.0, stride=3, max_ticks=60)
+    assert hit is False and bounces == 0 and ey > 600.0
+
+    # BallPredictor.predict with stop_on_oob=True stops once ball crosses sideline
+    n_oob = pred_out.predict(0.0, 580.0, 0.0, 6.0, 0.0, ticks=60, stop_on_oob=True)
+    assert n_oob < 15
+
+    # Curved shot bending around a defender standing directly on the straight line to goal
+    blocker = sdk.PlayerView(pid=11, slot=2, team=1, is_mine=False, x=1020.0, y=0.0)
+    hit_c, cx, cy, ct, min_clr = pred_out.predict_outdoor_shot(
+        820.0, 0.0, 9.0, -3.5, 0.65, obstacles=[blocker], stride=3, max_ticks=72,
+    )
+    assert hit_c is True
+    assert min_clr > 10.0, f"Curved shot should clear central blocker, got min_clr={min_clr}"
+
+
+def test_v9_set_piece_steering_and_batch_tti() -> None:
+    """Verify steer_around_circle, safe_set_piece_approach, batch_time_to_intercept_traj, and decode_input_bits."""
+    # Ball directly between player (0, 0) and target (60, 0) at (30, 0) -> must detour laterally (UP or DOWN)
+    bits = sdk.steer_around_circle(0.0, 0.0, 0.0, 0.0, 60.0, 0.0, 30.0, 0.0, 27.0)
+    assert (bits & (sdk.INPUT_UP | sdk.INPUT_DOWN)) != 0
+
+    # Aligned behind set-piece spot (1200, 600) aiming inward (-0.7, -0.7) -> ready_to_kick=True
+    mv, ready = sdk.safe_set_piece_approach(1218.0, 618.0, 0.0, 0.0, 1200.0, 600.0, -1.0, -1.0)
+    assert ready is True and mv == sdk.INPUT_NONE
+
+    # Batch TTI across 11 players picks closest slot cleanly
+    players = [sdk.PlayerView(pid=i, slot=i, team=0, is_mine=True, x=-500.0 + i * 80.0, y=0.0) for i in range(11)]
+    xs = [300.0] * 61
+    ys = [0.0] * 61
+    b_slot, b_tti, b_ix, b_iy, s_slot, s_tti = sdk.batch_time_to_intercept_traj(players, xs, ys, 60)
+    assert b_slot == 10 and b_tti == 0 and s_slot == 9 and s_tti > 0
+
+    dec = sdk.decode_input_bits(sdk.INPUT_RIGHT | sdk.INPUT_SPRINT | sdk.KICK_BITS_POWER)
+    assert dec["right"] is True and dec["sprint"] is True and dec["kick"] is True and dec["kickTier"] == sdk.KICK_TIER_POWER

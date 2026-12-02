@@ -555,6 +555,8 @@ pub struct PlayerObservation {
     pub last_kick_power: u8,
     /// Visual stamina activity state (`0` = normal, `1` = sprinting, `2` = jog-recovering, `3` = idle-recovering).
     pub stamina_state: u8,
+    /// True if this player is currently flagged offside on the active pass (when `soccer_rules_enabled`).
+    pub is_offside_flagged: bool,
     /// Validated per-player attributes (baseline defaults when `player_stats_enabled` is false).
     pub attributes: PlayerAttributes,
 }
@@ -579,6 +581,12 @@ pub struct ObservationSnapshot {
     pub set_piece_kind: SetPieceKind,
     pub set_piece_spot: [f32; 2],
     pub set_piece_barrier_radius: f32,
+    /// Last team that touched the ball (`None` before first touch or after kickoff reset).
+    pub last_touch_team: Option<Team>,
+    /// True if the most recent restart kick was offside-exempt (ThrowIn, CornerKick, or GoalKick).
+    pub no_offside_restart: bool,
+    /// Slot index (`0..team_size`) restricted to taking the current set piece (e.g. `Some(0)` on GoalKick).
+    pub set_piece_kicker_slot: Option<u8>,
     pub ball: EntityObservation,
     pub active_players: usize,
     pub players: [PlayerObservation; MAX_PLAYERS],

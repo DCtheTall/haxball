@@ -68,16 +68,23 @@ def step_rl(state: sdk.CanonicalState, cfg: sdk.InitConfig):
 
 ---
 
-## API Overview (`sdk/haxball_sdk.py`, `v0.8.0`)
+## API Overview (`sdk/haxball_sdk.py`, `v0.9.0`)
 
 | Category | Primitives |
 | :--- | :--- |
-| **IPC & Zero-Alloc Loop** | `run_bot(..., zero_alloc=True, disable_gc=True)`, `InitConfig` (with cached `cfg.my_attrs` and `cfg.batch_elapsed_ms()`), `CanonicalState.update_from_raw(...)`, `MIRROR_LUT`, optional `orjson` fast path |
+| **IPC & Zero-Alloc Loop** | `run_bot(..., zero_alloc=True, disable_gc=True)`, `InitConfig` (with cached `cfg.my_attrs` and `cfg.batch_elapsed_ms()`), `CanonicalState.update_from_raw(...)`, `MIRROR_LUT`, `orjson` fast path |
+| **11v11 Outdoor State (`v0.9.0`)** | `PlayerView.is_offside_flagged`, `CanonicalState.last_touch_team`, `CanonicalState.no_offside_restart`, `CanonicalState.set_piece_kicker_slot`, `state.is_offside_exempt_restart`, `state.offside_line_x()`, `state.defensive_offside_line_x()` |
 | **Physics & 6-Stat Resolver** | All `crates/haxball-core` constants, `PlayerAttributes`, `PlayerView.effective_accel(sprinting)`, `normalize_stat_weights`, `resolve_player_stats` (`0.195` compound sprint cap), `validate_roster` |
-| **Ball & Shot Prediction** | `BallPredictor.predict(...)` (exact 1-tick Stage 3–5), `BallPredictor.predict_shot_arc(...)` (stateless stride-3 Magnus + wall-english tracer), `BallPredictor.predict_to_x(...)` (goal-line/plane crossing) |
-| **Kinematics & Geometry** | `time_to_intercept_traj` (table-backed O(N) moving-ball intercept), `time_to_intercept` (static), `steer_to_point(..., tvx, tvy, deadband)`, `can_kick`, `compute_kick_velocity`, `segment_circle_clearance`, `lane_min_clearance` |
-| **Scouting & Replay Analysis** | `decode_replay_keyframe(state_b64)` — official `HXB1`/`HXB2`/`HXB3` binary keyframe decoder |
+| **Ball & Shot Prediction** | `BallPredictor.predict(..., stop_on_oob=False)` (exact 1-tick Stage 3–5), `BallPredictor.predict_shot_arc(..., walls=None)` (auto-disables wall banks in outdoor mode), `BallPredictor.predict_outdoor_shot(...)` (along-curve obstacle clearance), `BallPredictor.predict_to_x(...)` |
+| **Kinematics, Set Pieces & Geometry** | `time_to_intercept_traj`, `batch_time_to_intercept_traj` (single-pass 11-player ranking), `time_to_intercept`, `steer_to_point(..., tvx, tvy, deadband)`, `steer_around_circle`, `safe_set_piece_approach` (2-stage collision-free apron staging), `can_kick`, `compute_kick_velocity`, `segment_circle_clearance`, `lane_min_clearance` |
+| **Scouting & Replay Analysis** | `decode_replay_keyframe(state_b64)` (`HXB1`/`HXB2`/`HXB3`), `decode_input_bits(bits)` |
 | **RL / Neural Support** | `extract_canonical_features(state, cfg)` (canonical `+X` normalized flat vector), `DISCRETE_MOVE_DIRS`, `decode_discrete_action(...)` |
+
+### `v0.9.0` Changelog (Post-Tournament v8 11v11 Soccer Retro)
+- **Outdoor `BallPredictor`:** `predict_shot_arc(..., walls=None)` automatically disables wall-bank bounces when `cfg.soccer_rules_enabled` is True and terminates immediately on sideline/endline OOB; `predict(..., stop_on_oob=True)` stops early on OOB; new `predict_outdoor_shot(...)` evaluates non-GK defender clearance along the actual curved Magnus path instead of a straight chord.
+- **Engine Offside & Set-Piece IPC Fields:** `haxball-core` & `haxball-cli` now expose `isOffsideFlagged`, `lastTouchTeam`, `noOffsideRestart`, and `setPieceKickerSlot` when `soccer_rules_enabled` is True; `CanonicalState` mirrors them automatically and adds `offside_line_x()`, `defensive_offside_line_x()`, and `is_offside_exempt_restart`.
+- **Set-Piece & 11v11 Helpers:** Added `steer_around_circle`, 2-stage collision-free `safe_set_piece_approach`, single-pass `batch_time_to_intercept_traj`, and `decode_input_bits`.
+- **Performance:** Bundled `orjson` into `.venv` for ~4–5× faster 220-player/tick NDJSON serialization under `--timeout-ms 16`.
 
 ---
 

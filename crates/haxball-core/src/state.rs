@@ -1174,6 +1174,7 @@ impl GameState {
             max_stamina: 1.0,
             last_kick_power: 0,
             stamina_state: 0,
+            is_offside_flagged: false,
             attributes: PlayerAttributes::default(),
         }; MAX_PLAYERS];
 
@@ -1199,6 +1200,7 @@ impl GameState {
                 max_stamina: attrs.max_stamina,
                 last_kick_power: self.last_kick_power[i],
                 stamina_state: self.stamina_state[i],
+                is_offside_flagged: self.config.soccer_rules_enabled && self.offside_flagged[i],
                 attributes: attrs,
             };
         }
@@ -1223,6 +1225,13 @@ impl GameState {
             set_piece_kind: self.set_piece_kind,
             set_piece_spot: [self.set_piece_spot.x, self.set_piece_spot.y],
             set_piece_barrier_radius: self.config.set_piece_barrier_radius,
+            last_touch_team: self.last_touch_team,
+            no_offside_restart: self.config.soccer_rules_enabled && self.last_kick_was_no_offside_restart,
+            set_piece_kicker_slot: if self.config.soccer_rules_enabled {
+                self.set_piece_kicker_slot.map(|s| s as u8)
+            } else {
+                None
+            },
             ball: EntityObservation {
                 x: self.ball.pos.x,
                 y: self.ball.pos.y,
