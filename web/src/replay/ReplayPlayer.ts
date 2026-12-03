@@ -52,8 +52,8 @@ export function validateAndDecodeReplay(replay: ReplayFile): {
   if (m.version !== REPLAY_FORMAT_VERSION) {
     throw new Error(`Unsupported replay version ${m.version} (expected ${REPLAY_FORMAT_VERSION})`);
   }
-  if (!Number.isInteger(m.teamSize) || m.teamSize < 1 || m.teamSize > 6) {
-    throw new Error(`Invalid teamSize ${m.teamSize} (expected 1..6)`);
+  if (!Number.isInteger(m.teamSize) || m.teamSize < 1 || m.teamSize > 11) {
+    throw new Error(`Invalid teamSize ${m.teamSize} (expected 1..11)`);
   }
   if (!Number.isInteger(m.totalTicks) || m.totalTicks < 0) {
     throw new Error(`Invalid totalTicks ${m.totalTicks}`);
@@ -97,7 +97,13 @@ export function validateAndDecodeReplay(replay: ReplayFile): {
 
   const presetLower = String(m.stadiumPreset).toLowerCase();
   const preset: StadiumPreset =
-    presetLower === 'huge' ? 'huge' : presetLower === 'big' ? 'big' : 'classic';
+    presetLower === 'soccer'
+      ? 'soccer'
+      : presetLower === 'huge'
+        ? 'huge'
+        : presetLower === 'big'
+          ? 'big'
+          : 'classic';
 
   return {
     rawInputs,
@@ -149,6 +155,7 @@ export class ReplayPlayer {
     cfg.variableKickEnabled = replay.metadata.variableKickEnabled ?? false;
     cfg.curveShotsEnabled = replay.metadata.curveShotsEnabled ?? false;
     cfg.playerStatsEnabled = replay.metadata.playerStatsEnabled ?? false;
+    cfg.soccerRulesEnabled = replay.metadata.soccerRulesEnabled ?? false;
     engine.updatePhysicsConfig(cfg);
     if (cfg.playerStatsEnabled && replay.metadata.playerStatWeights) {
       engine.setPlayerStatWeights(replay.metadata.playerStatWeights);

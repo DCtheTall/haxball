@@ -12,14 +12,16 @@ export const PlayerInputFlags = {
   KICK_POWER_POWER: 3 << 6,
 } as const;
 
-export type StadiumPreset = 'classic' | 'big' | 'huge';
-export type TeamSize = 1 | 2 | 3 | 4 | 5 | 6;
+export type StadiumPreset = 'classic' | 'big' | 'huge' | 'soccer';
+export type TeamSize = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
 
 export type GamePhase =
   | 'KICKOFF_RED'
   | 'KICKOFF_BLUE'
   | 'PLAYING'
   | 'GOAL_SCORED'
+  | 'SET_PIECE_RED'
+  | 'SET_PIECE_BLUE'
   | 'FINISHED';
 
 export interface EntityObservation {
@@ -118,6 +120,7 @@ export interface PhysicsConfig {
   goalResetTicks: number;
   matchDurationTicks: number;
   scoreLimit: number;
+  soccerRulesEnabled?: boolean;
   kickoffJitter?: number;
   staminaKickEnabled?: boolean;
   staminaEnabled?: boolean;

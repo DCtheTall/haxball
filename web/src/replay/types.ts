@@ -26,6 +26,7 @@ export interface ReplayMetadata {
   variableKickEnabled?: boolean;
   curveShotsEnabled?: boolean;
   playerStatsEnabled?: boolean;
+  soccerRulesEnabled?: boolean;
   playerStatWeights?: StatWeights[];
   redTeam: string;
   blueTeam: string;
