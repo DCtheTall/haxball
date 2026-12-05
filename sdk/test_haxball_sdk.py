@@ -330,7 +330,7 @@ def test_v8_zero_alloc_and_shot_arc_performance() -> None:
 
 def test_v9_outdoor_state_offside_and_set_piece_fields() -> None:
     """v0.9.0 exposes engine offside flags, lastTouchTeam, noOffsideRestart, and offside lines."""
-    assert sdk.SDK_VERSION == "0.9.0"
+    assert sdk.SDK_VERSION >= "0.9.0"
     cfg_blue = sdk.InitConfig({
         "team": 1, "teamSize": 11, "batchSize": 1,
         "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0, "goalHalfHeight": 135.0,

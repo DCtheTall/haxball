@@ -57,7 +57,7 @@ try:
 except ImportError:
     _orjson = None
 
-SDK_VERSION = "0.9.0"
+SDK_VERSION = "1.0.0"
 
 # ---------------------------------------------------------------------------
 # Input bitmasks & kick power tiers (crates/haxball-core/src/types.rs)
@@ -2259,3 +2259,48 @@ def run_bot(
 
         elif mtype == "shutdown":
             break
+
+
+# ---------------------------------------------------------------------------
+# Re-export composable `PlayerSkill` / `TeamSkillRunner` / RL Skill API (`v1.0.0`)
+# ---------------------------------------------------------------------------
+if __package__:
+    from .haxball_skills import (  # noqa: E402, F401
+        ActionAdapter,
+        HoldPositionSkill,
+        InterceptBallSkill,
+        KickTowardSkill,
+        MoveToPointSkill,
+        NumpyMLPPolicy,
+        PlayerSkill,
+        RLPolicySkill,
+        RawActionAdapter,
+        SetPieceApproachSkill,
+        SkillOptionAdapter,
+        SkillStatus,
+        TeamAgent,
+        TeamSkillRunner,
+        extract_player_features,
+        player_feature_dim,
+        run_team_agent,
+    )
+else:
+    from haxball_skills import (  # noqa: E402, F401
+        ActionAdapter,
+        HoldPositionSkill,
+        InterceptBallSkill,
+        KickTowardSkill,
+        MoveToPointSkill,
+        NumpyMLPPolicy,
+        PlayerSkill,
+        RLPolicySkill,
+        RawActionAdapter,
+        SetPieceApproachSkill,
+        SkillOptionAdapter,
+        SkillStatus,
+        TeamAgent,
+        TeamSkillRunner,
+        extract_player_features,
+        player_feature_dim,
+        run_team_agent,
+    )
