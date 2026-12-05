@@ -308,3 +308,262 @@ if __name__ == "__main__":
             assert red_faults == 0, f"{label} HybridRLSkillAgent had faults: {stats}"
             for rp in out_dir.glob("*.replay.json"):
                 subprocess.run([str(cli), "verify", "--replay", str(rp)], check=True, stdout=subprocess.PIPE)
+
+
+# ---------------------------------------------------------------------------
+# Individual physics-verified tests for all 7 specialized 11v11 soccer skills
+# ---------------------------------------------------------------------------
+
+
+def _step_player_kinematics(p_dict: dict, bits: int, *, pw: float = 1200.0, ph: float = 600.0) -> None:
+    """Exact 1-tick HaxBall Stage-1 player kinematics (apron bounds ±1280 × ±680)."""
+    ax = (1.0 if (bits & sdk.INPUT_RIGHT) else 0.0) - (1.0 if (bits & sdk.INPUT_LEFT) else 0.0)
+    ay = (1.0 if (bits & sdk.INPUT_DOWN) else 0.0) - (1.0 if (bits & sdk.INPUT_UP) else 0.0)
+    if ax != 0.0 and ay != 0.0:
+        ax *= sdk.INV_SQRT_2
+        ay *= sdk.INV_SQRT_2
+    acc = sdk.PLAYER_ACCEL * (sdk.SPRINT_ACCEL_MULT if (bits & sdk.INPUT_SPRINT) else 1.0)
+    vx = (p_dict["vx"] + ax * acc) * sdk.PLAYER_DAMPING
+    vy = (p_dict["vy"] + ay * acc) * sdk.PLAYER_DAMPING
+    x = max(-(pw + 65.0), min(pw + 65.0, p_dict["x"] + vx))
+    y = max(-(ph + 65.0), min(ph + 65.0, p_dict["y"] + vy))
+    p_dict["x"], p_dict["y"], p_dict["vx"], p_dict["vy"] = x, y, vx, vy
+
+
+def test_throw_in_skill_no_accidental_bump_and_strictly_inward() -> None:
+    """Individually verify ThrowInSkill from awkward inside-pitch starts on both sidelines."""
+    cfg = sdk.InitConfig({
+        "team": 0, "teamSize": 11, "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0,
+        "goalHalfHeight": 135.0, "soccerRulesEnabled": True, "staminaEnabled": True,
+        "variableKickEnabled": True, "curveShotsEnabled": True,
+    })
+
+    # Test both bottom (+600) and top (-600) sidelines, including near-corner throw-in
+    cases = [
+        (300.0, 600.0, 300.0, 500.0, 500.0, 420.0),    # bottom sideline, starting directly inside
+        (-200.0, -600.0, -195.0, -510.0, 100.0, -350.0),  # top sideline, starting directly inside
+        (-1140.0, 600.0, -1120.0, 510.0, -1190.0, 595.0), # near own corner, bad aim clamped inward
+    ]
+    for sx, sy, start_x, start_y, aim_x, aim_y in cases:
+        raw = _make_raw_state(
+            team_size=11, phase=sdk.PHASE_SET_PIECE_RED,
+            ball=(sx, sy, 0.0, 0.0, 10.0),
+            set_piece_kind=sdk.SET_PIECE_THROW_IN, set_piece_spot=[sx, sy],
+        )
+        raw["players"][1]["x"], raw["players"][1]["y"] = start_x, start_y
+        st = sdk.CanonicalState(raw, cfg)
+        sk = sdk.ThrowInSkill(aim_x, aim_y, kick_tier=sdk.KICK_TIER_STANDARD)
+
+        kicked = False
+        side = 1.0 if sy >= 0.0 else -1.0
+        for _ in range(200):
+            st.update_from_raw(raw, cfg)
+            p = st.my_players[1]
+            # Never accidentally touch/bump the ball before kicking!
+            dist = math.hypot(p.x - sx, p.y - sy)
+            assert dist > sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 0.5, (
+                f"ThrowInSkill accidentally bumped ball at ({p.x:.1f},{p.y:.1f}) dist={dist:.2f}"
+            )
+            bits, crv, status = sk.step(st, cfg, 1)
+            sk.ticks += 1
+            if bits & sdk.INPUT_KICK:
+                assert status == sdk.SkillStatus.DONE
+                nvx, nvy, _, _ = sdk.compute_kick_velocity(p.x, p.y, sx, sy, 0.0, 0.0, tier=sdk.KICK_TIER_STANDARD)
+                # Ball MUST travel strictly inward into the pitch!
+                assert (-nvy * side) > 1.5, f"Throw-in kick not inward: ({nvx:.2f},{nvy:.2f}) at sy={sy}"
+                if sx < -1080.0:
+                    assert nvx > 0.5, f"Near-corner throw-in kicked toward own endline: vx={nvx:.2f}"
+                kicked = True
+                break
+            _step_player_kinematics(raw["players"][1], bits)
+        assert kicked, f"ThrowInSkill failed to kick within 200 ticks for ({sx},{sy})"
+
+
+def test_corner_kick_skill_no_corner_bump_and_inswinging_inward() -> None:
+    """Individually verify CornerKickSkill from both corners starting inside the pitch."""
+    cfg = sdk.InitConfig({
+        "team": 0, "teamSize": 11, "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0,
+        "goalHalfHeight": 135.0, "soccerRulesEnabled": True, "staminaEnabled": True,
+        "variableKickEnabled": True, "curveShotsEnabled": True,
+    })
+
+    for sy, start_x, start_y in [(600.0, 1100.0, 520.0), (-600.0, 1110.0, -510.0)]:
+        sx = 1200.0
+        side = 1.0 if sy >= 0.0 else -1.0
+        raw = _make_raw_state(
+            team_size=11, phase=sdk.PHASE_SET_PIECE_RED,
+            ball=(sx, sy, 0.0, 0.0, 10.0),
+            set_piece_kind=sdk.SET_PIECE_CORNER_KICK, set_piece_spot=[sx, sy],
+        )
+        raw["players"][8]["x"], raw["players"][8]["y"] = start_x, start_y
+        st = sdk.CanonicalState(raw, cfg)
+        sk = sdk.CornerKickSkill(1020.0, 0.0, kick_tier=sdk.KICK_TIER_POWER, curve=None)
+
+        kicked = False
+        for _ in range(220):
+            st.update_from_raw(raw, cfg)
+            p = st.my_players[8]
+            dist = math.hypot(p.x - sx, p.y - sy)
+            assert dist > sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 0.5, (
+                f"CornerKickSkill bumped corner ball at ({p.x:.1f},{p.y:.1f}) dist={dist:.2f}"
+            )
+            bits, crv, status = sk.step(st, cfg, 8)
+            sk.ticks += 1
+            if bits & sdk.INPUT_KICK:
+                assert status == sdk.SkillStatus.DONE
+                # Must be strictly inside outer corner quadrant when kicking
+                assert p.x >= 1205.0 and (p.y * side) >= 605.0
+                # Auto in-swinging curve sign check
+                assert crv == (65 if side > 0.0 else -65)
+                nvx, nvy, _, _ = sdk.compute_kick_velocity(p.x, p.y, sx, sy, 0.0, 0.0, tier=sdk.KICK_TIER_POWER)
+                assert nvx < -2.0 and (-nvy * side) > 2.0, f"Corner not strictly inward: ({nvx:.2f},{nvy:.2f})"
+                kicked = True
+                break
+            _step_player_kinematics(raw["players"][8], bits)
+        assert kicked, f"CornerKickSkill failed to kick within 220 ticks for sy={sy}"
+
+
+def test_goal_kick_skill_safety_ring_and_forward_delivery() -> None:
+    """Individually verify GoalKickSkill orbits cleanly without grazing and kicks strictly forward."""
+    cfg = sdk.InitConfig({
+        "team": 0, "teamSize": 11, "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0,
+        "goalHalfHeight": 135.0, "soccerRulesEnabled": True, "staminaEnabled": True,
+        "variableKickEnabled": True, "curveShotsEnabled": True,
+    })
+    sx, sy = -1090.0, 190.0
+    raw = _make_raw_state(
+        team_size=11, phase=sdk.PHASE_SET_PIECE_RED,
+        ball=(sx, sy, 0.0, 0.0, 10.0),
+        set_piece_kind=sdk.SET_PIECE_GOAL_KICK, set_piece_spot=[sx, sy],
+    )
+    raw["setPieceKickerSlot"] = 0
+    # Engine spawns GK 27u directly behind ball on -X; target is wide diagonal (-400, 480)
+    raw["players"][0]["x"], raw["players"][0]["y"] = sx - 27.0, sy
+    st = sdk.CanonicalState(raw, cfg)
+    sk = sdk.GoalKickSkill(-400.0, 480.0, kick_tier=sdk.KICK_TIER_POWER, wait_ticks=6)
+
+    kicked = False
+    for _ in range(160):
+        st.update_from_raw(raw, cfg)
+        p = st.my_players[0]
+        dist = math.hypot(p.x - sx, p.y - sy)
+        assert dist > sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 0.5, (
+            f"GoalKickSkill grazed ball at ({p.x:.1f},{p.y:.1f}) dist={dist:.2f}"
+        )
+        bits, crv, status = sk.step(st, cfg, 0)
+        sk.ticks += 1
+        if bits & sdk.INPUT_KICK:
+            assert status == sdk.SkillStatus.DONE and sk.ticks > 6
+            nvx, nvy, _, _ = sdk.compute_kick_velocity(p.x, p.y, sx, sy, 0.0, 0.0, tier=sdk.KICK_TIER_POWER)
+            assert nvx > 3.0 and nvy > 0.5, f"Goal kick not forward-diagonal: ({nvx:.2f},{nvy:.2f})"
+            kicked = True
+            break
+        _step_player_kinematics(raw["players"][0], bits)
+    assert kicked, "GoalKickSkill failed to kick within 160 ticks"
+
+
+def test_barrier_hold_skill_respects_ring_and_exits_on_play() -> None:
+    """Individually verify BarrierHoldSkill projects targets outside 185u barrier and exits on play."""
+    cfg = sdk.InitConfig({
+        "team": 0, "teamSize": 11, "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0,
+        "goalHalfHeight": 135.0, "soccerRulesEnabled": True, "setPieceBarrierRadius": 150.0,
+    })
+    raw = _make_raw_state(
+        team_size=11, phase=sdk.PHASE_SET_PIECE_BLUE,
+        ball=(200.0, 600.0, 0.0, 0.0, 10.0),
+        set_piece_kind=sdk.SET_PIECE_THROW_IN, set_piece_spot=[200.0, 600.0],
+    )
+    # Place defender already outside barrier at (200, 400) -> dist 200u > 185u
+    raw["players"][2]["x"], raw["players"][2]["y"] = 200.0, 410.0
+    st = sdk.CanonicalState(raw, cfg)
+    # Ask to mark (200, 560) which is INSIDE the barrier -> skill must project it out to ~(200, 415)
+    sk = sdk.BarrierHoldSkill(200.0, 560.0, clearance=185.0, deadband=18.0)
+    bits, _, status = sk.step(st, cfg, 2)
+    assert status == sdk.SkillStatus.RUNNING
+    assert bits == sdk.INPUT_NONE  # Active rest! Did NOT push into the barrier!
+
+    # Once play resumes, BarrierHoldSkill finishes cleanly
+    raw["phase"] = sdk.PHASE_PLAYING
+    st.update_from_raw(raw, cfg)
+    _, _, status2 = sk.step(st, cfg, 2)
+    assert status2 == sdk.SkillStatus.DONE
+
+
+def test_offside_safe_run_skill_clamps_line_and_dodges_when_flagged() -> None:
+    """Individually verify OffsideSafeRunSkill clamps runs to offside line and retreats when flagged."""
+    cfg = sdk.InitConfig({
+        "team": 0, "teamSize": 11, "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0,
+        "goalHalfHeight": 135.0, "soccerRulesEnabled": True,
+    })
+    raw = _make_raw_state(team_size=11, phase=sdk.PHASE_PLAYING, ball=(100.0, 0.0, 0.0, 0.0, 10.0))
+    # 2nd-last opponent is at x = 330.0 (max1=400, max2=330) -> offside_line_x == 330.0
+    # Place striker at x = 315.0 asking to run to x = 800.0 -> clamped to 330 - 18 = 312.0 -> already arrived!
+    raw["players"][9]["x"], raw["players"][9]["y"] = 315.0, 0.0
+    st = sdk.CanonicalState(raw, cfg)
+    sk = sdk.OffsideSafeRunSkill(800.0, 0.0, margin=18.0, arrive_radius=10.0)
+    bits, _, status = sk.step(st, cfg, 9)
+    assert status == sdk.SkillStatus.DONE and bits == sdk.INPUT_NONE
+
+    # Now flag striker offside at x = 500.0 with ball nearby at (460, 0) -> must retreat LEFT & dodge ball
+    raw["ball"] = [460.0, 0.0, 0.0, 0.0, 10.0]
+    raw["players"][9]["x"], raw["players"][9]["y"] = 500.0, 0.0
+    raw["players"][9]["isOffsideFlagged"] = True
+    st.update_from_raw(raw, cfg)
+    sk2 = sdk.OffsideSafeRunSkill(800.0, 0.0, margin=18.0)
+    bits2, _, status2 = sk2.step(st, cfg, 9)
+    assert status2 == sdk.SkillStatus.RUNNING
+    assert (bits2 & (sdk.INPUT_UP | sdk.INPUT_DOWN | sdk.INPUT_LEFT)) != 0
+    assert (bits2 & sdk.INPUT_RIGHT) == 0
+
+
+def test_shot_line_jockey_skill_goal_side_recovery_and_safe_clearance() -> None:
+    """Individually verify ShotLineJockeySkill recovers goal-side and only clears away from own goal."""
+    cfg = sdk.InitConfig({
+        "team": 0, "teamSize": 11, "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0,
+        "goalHalfHeight": 135.0, "soccerRulesEnabled": True, "staminaEnabled": True,
+        "variableKickEnabled": True,
+    })
+    # 1. Wrong-sided defender (ahead of ball at -780 vs ball at -800) must NOT own-goal kick, must move LEFT
+    raw = _make_raw_state(team_size=11, ball=(-800.0, 0.0, 0.0, 0.0, 10.0))
+    raw["players"][2]["x"], raw["players"][2]["y"] = -780.0, 0.0
+    st = sdk.CanonicalState(raw, cfg)
+    sk = sdk.ShotLineJockeySkill(offset=48.0, clear_on_reach=True)
+    bits, _, status = sk.step(st, cfg, 2)
+    assert status == sdk.SkillStatus.RUNNING
+    assert (bits & sdk.INPUT_KICK) == 0  # never kick backward toward own goal!
+    assert (bits & sdk.INPUT_LEFT) != 0  # recover goal-side!
+
+    # 2. Goal-side defender (-820 vs ball at -800) fires POWER clearance and completes
+    raw["players"][2]["x"] = -820.0
+    st.update_from_raw(raw, cfg)
+    bits2, _, status2 = sk.step(st, cfg, 2)
+    assert status2 == sdk.SkillStatus.DONE
+    assert (bits2 & sdk.INPUT_KICK) != 0
+
+
+def test_goalkeeper_arc_skill_bisector_and_shot_intercept() -> None:
+    """Individually verify GoalkeeperArcSkill tracks angle bisector and sprints to predicted shot line."""
+    cfg = sdk.InitConfig({
+        "team": 0, "teamSize": 11, "pitchHalfWidth": 1200.0, "pitchHalfHeight": 600.0,
+        "goalHalfHeight": 135.0, "soccerRulesEnabled": True, "staminaEnabled": True,
+        "variableKickEnabled": True, "curveShotsEnabled": True,
+    })
+    pred = sdk.BallPredictor(cfg, max_ticks=64)
+
+    # 1. Fast incoming shot heading toward bottom corner (-1200, +100) from (-850, 0)
+    raw = _make_raw_state(team_size=11, ball=(-850.0, 0.0, -9.5, 2.7, 10.0))
+    raw["players"][0]["x"], raw["players"][0]["y"] = -1176.0, -20.0
+    st = sdk.CanonicalState(raw, cfg)
+    pred.predict(st.ball.x, st.ball.y, st.ball.vx, st.ball.vy, 0.0, ticks=64, stop_on_oob=True)
+    sk = sdk.GoalkeeperArcSkill(min_depth=24.0, max_depth=72.0)
+    bits, _, status = sk.step(st, cfg, 0, pred)
+    assert status == sdk.SkillStatus.RUNNING
+    assert (bits & sdk.INPUT_DOWN) != 0 and (bits & sdk.INPUT_SPRINT) != 0
+
+    # 2. Slow/stationary ball on top flank (-900, -240) -> GK shades UP toward near post without sprinting
+    raw["ball"] = [-900.0, -240.0, 0.0, 0.0, 10.0]
+    raw["players"][0]["x"], raw["players"][0]["y"] = -1176.0, 30.0
+    st.update_from_raw(raw, cfg)
+    pred.predict(-900.0, -240.0, 0.0, 0.0, 0.0, ticks=64, stop_on_oob=True)
+    bits2, _, _ = sk.step(st, cfg, 0, pred)
+    assert (bits2 & sdk.INPUT_UP) != 0 and (bits2 & sdk.INPUT_SPRINT) == 0
