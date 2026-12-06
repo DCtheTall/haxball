@@ -26,8 +26,9 @@ A deterministic 60 Hz 2D circle-physics **HaxBall** engine written in Rust, comp
       - **Hard-Enforced Free-Kick Barrier**: All opposing players are physically held at least `150` units (`165`u center-to-center) away from the set-piece spot until the ball is kicked.
       - **FIFA Law 11 Offside**: Tracks attacking players ahead of both the ball and the second-to-last defender on open-play and indirect free-kick touches (exempting Throw-Ins, Corner Kicks, and Goal Kicks), awarding an **Offside Free Kick** upon active involvement.
   - Compact, bit-exact `.replay.json` format (`HXB1`/`HXB2`/`HXB3` snapshots + optional `curvesB64`) with FNV-1a state-hash verification.
-- **Reusable Strategy-Neutral Bot SDK (`sdk/haxball_sdk.py`, `v0.9.0`)**:
+- **Reusable Strategy-Neutral Bot SDK & Composable Skills (`sdk/haxball_sdk.py` + `sdk/haxball_skills.py`, `v1.0.0`)**:
   - Zero-allocation 60 FPS IPC loop (`run_bot`, `CanonicalState.update_from_raw`, `orjson`), automatic canonical `+X` mirroring, exact 6-stat resolver, `BallPredictor` (indoor wall-english & outdoor no-wall `predict_outdoor_shot`), table-backed `time_to_intercept_traj` / `batch_time_to_intercept_traj`, set-piece steering (`steer_around_circle`, `safe_set_piece_approach`), official `HXB1`/`HXB2`/`HXB3` keyframe decoder, and RL feature/action helpers.
+  - **Composable Hybrid Skill Layer (`sdk/haxball_skills.py`)**: Per-player `PlayerSkill` protocol, `TeamSkillRunner` & `TeamAgent` orchestrators, `RLPolicySkill` / `NumpyMLPPolicy` for plugging trained RL policies into specific subtasks alongside heuristics, `RawActionAdapter` / `SkillOptionAdapter` for MARL training, and **7 physics-verified 11v11 outdoor soccer skills** (`ThrowInSkill`, `CornerKickSkill`, `GoalKickSkill`, `BarrierHoldSkill`, `OffsideSafeRunSkill`, `ShotLineJockeySkill`, `GoalkeeperArcSkill`).
 - **Browser App (`web/` + `crates/haxball-wasm`)**:
   - **Playground**: Real-time 60 Hz Canvas gameplay with 2-player local controls (`WASD + Space` vs `Arrows + Enter`), stadium/team switching, and live physics tuning sliders.
   - **Replay Theater**: Load any `.replay.json` (or select bundled tournament highlights), scrub via periodic keyframes, jump to goal markers, verify bit-exact Wasm state hashes, and export WebM clips.
@@ -50,7 +51,7 @@ haxball/
 │   ├── haxball-cli/       # Headless match, Rayon tournament, IPC runner & MP4 exporter
 │   └── haxball-py/        # PyO3 + Rayon multi-threaded VecHaxBallEnv
 ├── web/                   # Vite + TypeScript Canvas Playground & Replay Theater
-├── sdk/                   # Reusable strategy-neutral Python Bot SDK (`v0.9.0`), tests & README
+├── sdk/                   # Strategy-neutral Python Bot SDK & Skills (`v1.0.0`), tests & README
 ├── python/haxball_rl/     # Gymnasium & self-play wrappers + throughput benchmark
 ├── bots/
 │   ├── python/            # Reference Python IPC bot
@@ -62,7 +63,8 @@ haxball/
 │   ├── tournament_v5/     # 8-team Magnus Curve Shots, Finesse & 6-Stat 60 FPS bots, postmortems & README
 │   ├── tournament_v6/     # 6-model Head-to-Head FIFA Championship bots, postmortems & README
 │   ├── tournament_v7/     # 10-team All-Hydrogen SDK & Code-Obscured bots, postmortems, SDK retro & README
-│   └── tournament_v8/     # 8-team Inaugural 11v11 Full Outdoor Soccer bots, postmortems & README
+│   ├── tournament_v8/     # 8-team Inaugural 11v11 Full Outdoor Soccer bots, postmortems & README
+│   └── tournament_v9/     # 6-archetype 11v11 Tactical & Skills DE Championship bots, postmortems & README
 └── scripts/
     ├── run_bracket_round.py  # Reusable single-elimination bracket runner (paired legs + tiebreakers)
     ├── run_v2_matchday.py    # FIFA Group Stage (2-half side-swapped matches) & Knockout runner (5v5 & 11v11)
@@ -112,7 +114,7 @@ cargo test
 
 3. Open `http://127.0.0.1:5173/` in your browser:
    - **Playground tab**: Play locally (Red: `WASD` + `L-Shift` sprint + `Q`/`C`/`Space`/`E` kick tiers + `Z`/`R` curve; Blue: `Arrows` + `/` sprint + `[`/`;`/`Enter`/`]` kick tiers + `,`/`.` curve), switch stadium presets (`classic`, `big`, `huge`), toggle independent mechanics (`Stamina`, `Variable Kick`, `Curve Shots`, `Player Stat Customization`), or tweak live physics parameters.
-   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0` through `tournament_v5` highlights in `web/public/replays/manifest.json`) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
+   - **Replay Theater tab**: Pick any bundled highlight from the dropdown (including `tournament_v0` through `tournament_v8` highlights in `web/public/replays/manifest.json`, including 11v11 `soccer` replays) or drag-and-drop any `.replay.json` file to scrub, inspect goal markers, verify deterministic hashes, or record WebM.
 
 ---
 
@@ -252,7 +254,7 @@ PYTHONPATH=python .venv/bin/python -m haxball_rl.benchmark
 
 ## Tournaments Held So Far
 
-Tournaments `v0`–`v7` are played **5v5** on the `huge` indoor futsal preset (`1500x640` pitch, `210`-unit goal mouths, `10,800`-tick / 3-min halves), while Tournament `v8` introduces **11v11 full outdoor soccer** on the `soccer` preset (`2400x1200` pitch, `270`-unit goal mouths, `32,400`-tick / 9-min halves, `--soccer-rules`). All tournaments use paired side-swapped legs and zero-tolerance protocol auditing.
+Tournaments `v0`–`v7` are played **5v5** on the `huge` indoor futsal preset (`1500x640` pitch, `210`-unit goal mouths, `10,800`-tick / 3-min halves), while Tournaments `v8`–`v9` feature **11v11 full outdoor soccer** on the `soccer` preset (`2400x1200` pitch, `270`-unit goal mouths, `32,400`-tick / 9-min halves, `--soccer-rules`). All tournaments use paired side-swapped legs and zero-tolerance protocol auditing.
 
 ### Tournament v0 — RL vs. Hand-Crafted Heuristics (`bots/tournament_v0/`)
 
@@ -340,3 +342,14 @@ The league's first **11v11 Full Outdoor Soccer Championship** (`--preset soccer 
 - **Semifinalists**: `SierraVerdeCF` (`team_01`, Seed #3, `15 pts`, `146–48`, `+98 GD`) & `UD Albufera` (`team_02`, Seed #4, `10 pts`, edging 5th-place `AtleticoValdemar` by 1 point on Decision Day).
 - **11v11 Meta & SDK `v0.9.0`**: Replaced indoor wall-bank shots with `3-2-5` rest defense, curved Zone-14 / cutback finishing, client-side Law 11 offside discipline (`0` offsides in the Final), and 9-minute stamina economy (`0.916` avg stamina for `team_04` in the Final). All 8 postmortems directly informed **`sdk/haxball_sdk.py` `v0.9.0`** (outdoor `predict_shot_arc(..., walls=False)`, along-curve `predict_outdoor_shot`, engine-exposed `isOffsideFlagged`/`lastTouchTeam`/`setPieceKickerSlot`, `safe_set_piece_approach`, and `orjson` IPC).
 - Full 8-team standings, matchday grid, knockout bracket, all 8 coach postmortems, and `--camera dynamic` highlight reels: [`bots/tournament_v8/README.md`](bots/tournament_v8/README.md)
+
+### Tournament v9 — 6-Archetype 11v11 Tactical & Skills FIFA Championship (`bots/tournament_v9/`)
+
+A 6-team **5-Matchday FIFA Group Stage + Top-4 Double Elimination (DE) Championship** played under the full 11v11 outdoor soccer ruleset (`--preset soccer --team-size 11 --max-ticks 32400 --jitter 15 --timeout-ms 16 --stamina --variable-kick --curve-shots --player-stats --soccer-rules`). Six `Gemini 4 Hydrogen` (`flash`) coaches were each seeded with one distinct 11v11 tactical archetype (**Gegenpressing `4-3-3`**, **Tiki-Taka `4-3-3` False 9**, **Low-Block Counter-Attack `5-3-2`**, **Total Football `3-4-3` Diamond**, **Direct Vertical / Route One `4-4-2`**, **Wing-Play / Overlapping Overload `4-2-3-1` Wide**) and built actively on **`sdk v1.0.0`** (`TeamAgent`, `TeamSkillRunner`, and all 7 11v11 outdoor soccer skills), with tight budgets (`4` searches / `200` sim halves min `40`/run pre-season; `1` search / `60` halves min `20`/run + `<= 1` player stat change in Mid-Season & Pre-DE windows).
+
+- **Champion**: **`Real Galerna FC` (`team_06`, Wing-Play `4-2-3-1` Wide, Seed #1)** — **Undefeated Champion** (`7W–1D–0L` series, **`33 GF – 3 GA`**, **`0` faults across all 60 DE halves**)! Won the Group Stage (`13 pts`, `22–1`), solved `#4 Bastion Relampago FC`'s `5-3-2` in UB Semi 1 (`4–1`), defeated `#3 Gegensturm 09 FC` (`5–1`) in the UB Final, and shut out `#2 Oranje Diamond FC` (**`2W–8D–0L`, `2–0` agg**) in the Grand Final.
+- **Runner-Up**: **`Oranje Diamond FC` (`team_04`, Total Football `3-4-3` Diamond, Seed #2)** — Led the league in offense (`33 GF`, `+30 GD` in Group Stage); after a double-tiebreaker upset in UB Semi 2, battled through the Lower Bracket past `team_03` (`1–0`) and avenged `team_01` (`5–1`, `0/0` faults) in the LB Final before falling `0–2` in the Grand Final.
+- **3rd & 4th**: **`Gegensturm 09 FC` (`team_01`, Gegenpressing `4-3-3`, 3rd)** climbed from 6th place after MD3 (`1 pt`) to upset `#2 Oranje Diamond FC` **`4–2` (`tb=2`)** in UB Semi 2; **`Bastion Relampago FC` (`team_03`, Low-Block `5-3-2`, 4th)** held unbeaten `#1 team_06` to a clutch `1–1` draw on MD5 (the only goal `team_06` conceded in the Group Stage) and turned an MD1 `0–10` loss to `team_04` into a `0–1` LB R1 duel.
+- **5th & 6th**: `Albion Route One` (`team_05`, Route One `4-4-2`, `3 pts`) & `Blaugrana Rondo FC` (`team_02`, Tiki-Taka `4-3-3` False 9, `2 pts`).
+- **SDK `v1.0.0` Skills Audit**: All 6 coaches ran `TeamAgent` + `TeamSkillRunner` at `0.53–1.36 ms` batch-10 latency and surfaced actionable `v10` fixes (normalizing Blue `setPieceKickerSlot % team_size` in `CanonicalState`, stationary-ball tackle override in `ShotLineJockeySkill`, and `165u` opponent barrier detours in `ThrowInSkill`/`CornerKickSkill`).
+- Full 6-team standings, matchday results, Double Elimination bracket, all 6 coach postmortems, and `--camera dynamic` 3x halves + 8-clip 1x tactical highlight reel: [`bots/tournament_v9/README.md`](bots/tournament_v9/README.md)
