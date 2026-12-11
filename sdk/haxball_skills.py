@@ -1088,14 +1088,12 @@ class GoalkeeperArcSkill(PlayerSkill):
                     break
             # Extended 96-tick vision for fast long-range shots when pred horizon is shorter
             if shot_y is None and b.vx < -2.0 and pred.count < 96:
-                cross = pred.predict_to_x(
-                    b.x, b.y, b.vx, b.vy, b.omega, line_x, max_ticks=96,
-                    walls=not cfg.soccer_rules_enabled,
+                crossed, cy, _ct, _vx, _vy = pred.predict_to_x(
+                    b.x, b.y, b.vx, b.vy, b.omega,
+                    target_x=line_x, max_ticks=96,
                 )
-                if cross is not None:
-                    _ct, cy = cross
-                    if -(gh + 24.0) <= cy <= (gh + 24.0):
-                        shot_y = max(-(gh - 12.0), min(gh - 12.0, cy))
+                if crossed and -(gh + 24.0) <= cy <= (gh + 24.0):
+                    shot_y = max(-(gh - 12.0), min(gh - 12.0, cy))
 
         if shot_y is not None:
             tx, ty = line_x, shot_y
@@ -1875,11 +1873,13 @@ class OneTouchRedirectSkill(PlayerSkill):
         # Predict earliest intercept point along ball trajectory
         ix, iy = b.x, b.y
         if pred is not None and pred.count > 0:
-            _t, ix, iy = sdk.time_to_intercept_traj(
+            hit = sdk.time_to_intercept_traj(
                 p.x, p.y, p.vx, p.vy, pred.xs, pred.ys, pred.count,
                 accel=p.effective_accel(use_sprint),
-                reach=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + cfg.kick_margin - 2.0,
+                radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + cfg.kick_margin - 2.0,
             )
+            if hit is not None:
+                _t, ix, iy = hit
 
         dx, dy = self.target_x - ix, self.target_y - iy
         d = math.hypot(dx, dy)
