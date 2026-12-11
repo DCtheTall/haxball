@@ -220,9 +220,9 @@ class HoldPositionSkill(PlayerSkill):
             dx = self.tx - p.x
             dy = self.ty - p.y
             sprint = (dx * dx + dy * dy) > (self.sprint_dist * self.sprint_dist)
-        bits = sdk.steer_to_point(
+        bits = sdk.steer_pd(
             p.x, p.y, p.vx, p.vy, self.tx, self.ty,
-            deadband=self.deadband, sprint=sprint,
+            arrive_tau=4.0, max_speed=4.8 if sprint else 3.4, deadband=self.deadband, sprint=sprint,
         )
         done = self.duration_ticks is not None and (self.ticks + 1) >= self.duration_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -264,9 +264,10 @@ class MoveToPointSkill(PlayerSkill):
         if dx * dx + dy * dy <= self.arrive_radius * self.arrive_radius:
             return sdk.INPUT_NONE, 0, SkillStatus.DONE
         use_sprint = self.sprint and p.stamina_ratio >= self.min_sprint_stamina_ratio
-        bits = sdk.steer_to_point(
+        bits = sdk.steer_pd(
             p.x, p.y, p.vx, p.vy, self.tx, self.ty,
-            arrive_radius=min(2.0, self.arrive_radius * 0.25),
+            arrive_tau=2.6, max_speed=4.8 if use_sprint else 3.4,
+            deadband=min(2.0, self.arrive_radius * 0.25),
             sprint=use_sprint,
         )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
@@ -394,9 +395,9 @@ class KickTowardSkill(PlayerSkill):
                 margin=8.0, sprint=use_sprint,
             )
         else:
-            bits = sdk.steer_to_point(
+            bits = sdk.steer_pd(
                 p.x, p.y, p.vx, p.vy, stage_x, stage_y,
-                tvx=b.vx * 0.75, tvy=b.vy * 0.75, brake_lead=0.16, sprint=use_sprint,
+                tvx=b.vx * 0.75, tvy=b.vy * 0.75, arrive_tau=2.0, max_speed=4.8, deadband=1.5, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1028,10 +1029,10 @@ class ShotLineJockeySkill(PlayerSkill):
                 margin=10.0, deadband=4.0, sprint=use_sprint,
             )
         else:
-            bits = sdk.steer_to_point(
+            bits = sdk.steer_pd(
                 p.x, p.y, p.vx, p.vy, tx, ty,
                 tvx=b.vx * 0.6, tvy=b.vy * 0.6,
-                deadband=3.5 if eff_offset <= 24.0 else 4.0, sprint=use_sprint,
+                arrive_tau=2.2, max_speed=4.8, deadband=2.5 if eff_offset <= 24.0 else 3.5, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1648,10 +1649,10 @@ class DribbleCarrySkill(PlayerSkill):
                 margin=8.0, deadband=2.5, sprint=use_sprint,
             )
         else:
-            bits = sdk.steer_to_point(
+            bits = sdk.steer_pd(
                 p.x, p.y, p.vx, p.vy, ax, ay,
                 tvx=b.vx * 0.85, tvy=b.vy * 0.85,
-                deadband=1.5, brake_lead=0.16, sprint=use_sprint,
+                arrive_tau=2.2, max_speed=4.8, deadband=1.5, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1912,10 +1913,10 @@ class SafeClearanceSkill(PlayerSkill):
                 margin=8.0, deadband=2.0, sprint=use_sprint,
             )
         else:
-            bits = sdk.steer_to_point(
+            bits = sdk.steer_pd(
                 p.x, p.y, p.vx, p.vy, ax, ay,
                 tvx=b.vx * 0.75, tvy=b.vy * 0.75,
-                deadband=1.5, brake_lead=0.14, sprint=use_sprint,
+                arrive_tau=2.0, max_speed=4.8, deadband=1.5, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -2077,9 +2078,10 @@ class ShadowMarkSkill(PlayerSkill):
                 and p.stamina_ratio >= self.min_sprint_stamina_ratio
                 and dist_sq > self.sprint_dist * self.sprint_dist
             )
-            bits = sdk.steer_to_point(
+            bits = sdk.steer_pd(
                 p.x, p.y, p.vx, p.vy, mx, my,
                 tvx=op.vx * 0.6, tvy=op.vy * 0.6,
+                arrive_tau=3.4, max_speed=4.8 if use_sprint else 3.4,
                 deadband=self.deadband * 0.5, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
@@ -2150,9 +2152,9 @@ class KickoffSkill(PlayerSkill):
             bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
             return bits, 0, SkillStatus.DONE
 
-        bits = sdk.steer_to_point(
+        bits = sdk.steer_pd(
             p.x, p.y, p.vx, p.vy, ax, ay,
-            deadband=1.5, sprint=self.sprint and p.stamina_ratio > 0.30,
+            arrive_tau=2.0, max_speed=4.8, deadband=1.5, sprint=self.sprint and p.stamina_ratio > 0.30,
         )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
