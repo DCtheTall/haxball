@@ -332,6 +332,56 @@ class InterceptBallSkill(PlayerSkill):
         return bits, crv, (SkillStatus.DONE if done else SkillStatus.RUNNING)
 
 
+def _drive_through_approach(
+    p: sdk.PlayerView,
+    b: sdk.BallView,
+    ux: float,
+    uy: float,
+    pred: sdk.BallPredictor | None,
+    use_sprint: bool,
+    *,
+    tau_close: float = 2.0,
+    tau_far: float = 2.6,
+    max_speed: float = 4.8,
+) -> int:
+    """Physics-exact drive-through approach behind the predicted intercept point `(ix, iy)`.
+
+    When already behind the ball and aligned (`perp_err < 16`), drives *through* the intercept
+    point (`+6u` ahead along `u`) at full speed instead of braking 22u early — winning 50/50s.
+    """
+    ix, iy = b.x, b.y
+    if pred is not None and pred.count > 0:
+        hit = sdk.time_to_intercept_traj(
+            p.x, p.y, p.vx, p.vy, pred.xs, pred.ys, pred.count,
+            accel=p.effective_accel(use_sprint),
+        )
+        if hit is not None:
+            ix, iy = hit[1], hit[2]
+    behind = (ix - p.x) * ux + (iy - p.y) * uy
+    perp_err = abs((p.x - ix) * (-uy) + (p.y - iy) * ux)
+    dist_b = math.hypot(b.x - p.x, b.y - p.y)
+    if behind > -3.0:
+        if perp_err < 16.0 and dist_b < 95.0:
+            tx, ty = ix + ux * 6.0, iy + uy * 6.0
+            tau = tau_close
+        else:
+            tx, ty = ix - ux * 22.0, iy - uy * 22.0
+            tau = tau_far
+        return sdk.steer_pd(
+            p.x, p.y, p.vx, p.vy, tx, ty,
+            tvx=b.vx * 0.5, tvy=b.vy * 0.5,
+            arrive_tau=tau, max_speed=max_speed, deadband=1.2, sprint=use_sprint,
+        )
+    # Wrong-side wrap around ball
+    ax = ix - ux * 24.0
+    ay = iy - uy * 24.0
+    return sdk.steer_around_circle(
+        p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
+        avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 3.0,
+        margin=8.0, deadband=1.5, sprint=use_sprint,
+    )
+
+
 class KickTowardSkill(PlayerSkill):
     """Orbit behind the ball and strike it toward `(target_x, target_y)` with optional curve."""
 
@@ -385,20 +435,7 @@ class KickTowardSkill(PlayerSkill):
                 bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
                 return bits, self.curve, SkillStatus.DONE
 
-        # Approach into the kick annulus along `-aim` with drive-through momentum
-        stage_x = b.x + b.vx * 2.0 - ux * 22.0
-        stage_y = b.y + b.vy * 2.0 - uy * 22.0
-        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 3.0 and math.hypot(p.x - b.x, p.y - b.y) < 75.0:
-            bits = sdk.steer_around_circle(
-                p.x, p.y, p.vx, p.vy, stage_x, stage_y, b.x, b.y,
-                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 3.0,
-                margin=8.0, sprint=use_sprint,
-            )
-        else:
-            bits = sdk.steer_pd(
-                p.x, p.y, p.vx, p.vy, stage_x, stage_y,
-                tvx=b.vx * 0.75, tvy=b.vy * 0.75, arrive_tau=2.0, max_speed=4.8, deadband=1.5, sprint=use_sprint,
-            )
+        bits = _drive_through_approach(p, b, ux, uy, pred, use_sprint)
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
 
@@ -1530,22 +1567,7 @@ class PassingSkill(PlayerSkill):
                     bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=tier)
                     return bits, crv, SkillStatus.DONE
 
-        # Approach into the kick annulus along -u with drive-through momentum
-        stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 3.0
-        ax = b.x - ux * stage_d
-        ay = b.y - uy * stage_d
-        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 3.0 and math.hypot(p.x - b.x, p.y - b.y) < 75.0:
-            bits = sdk.steer_around_circle(
-                p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
-                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 3.0,
-                margin=8.0, deadband=2.0, sprint=use_sprint,
-            )
-        else:
-            bits = sdk.steer_pd(
-                p.x, p.y, p.vx, p.vy, ax, ay,
-                tvx=b.vx * 0.75, tvy=b.vy * 0.75,
-                arrive_tau=2.2, max_speed=4.8, deadband=1.5, sprint=use_sprint,
-            )
+        bits = _drive_through_approach(p, b, ux, uy, pred, use_sprint)
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
 
@@ -1852,21 +1874,7 @@ class CurvedShotSkill(PlayerSkill):
                 bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
                 return bits, crv, SkillStatus.DONE
 
-        stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 3.0
-        ax = b.x - ux * stage_d
-        ay = b.y - uy * stage_d
-        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 3.0 and math.hypot(p.x - b.x, p.y - b.y) < 75.0:
-            bits = sdk.steer_around_circle(
-                p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
-                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 3.0,
-                margin=8.0, deadband=2.0, sprint=use_sprint,
-            )
-        else:
-            bits = sdk.steer_pd(
-                p.x, p.y, p.vx, p.vy, ax, ay,
-                tvx=b.vx * 0.75, tvy=b.vy * 0.75,
-                arrive_tau=2.0, max_speed=4.8, deadband=1.5, sprint=use_sprint,
-            )
+        bits = _drive_through_approach(p, b, ux, uy, pred, use_sprint)
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
 
@@ -1942,20 +1950,7 @@ class SafeClearanceSkill(PlayerSkill):
                 bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
                 return bits, 0, SkillStatus.DONE
 
-        ax = max(-pw + 22.0, b.x - ux * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 3.0))
-        ay = b.y - uy * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 3.0)
-        if p.x > b.x + 2.0 and math.hypot(p.x - b.x, p.y - b.y) < 75.0:
-            bits = sdk.steer_around_circle(
-                p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
-                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 3.0,
-                margin=8.0, deadband=2.0, sprint=use_sprint,
-            )
-        else:
-            bits = sdk.steer_pd(
-                p.x, p.y, p.vx, p.vy, ax, ay,
-                tvx=b.vx * 0.75, tvy=b.vy * 0.75,
-                arrive_tau=2.0, max_speed=4.8, deadband=1.5, sprint=use_sprint,
-            )
+        bits = _drive_through_approach(p, b, ux, uy, pred, use_sprint)
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
 
