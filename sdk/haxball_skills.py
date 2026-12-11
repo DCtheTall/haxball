@@ -314,9 +314,9 @@ class InterceptBallSkill(PlayerSkill):
             )
             if hit is not None:
                 tx, ty = hit[1], hit[2]
-        bits = sdk.steer_to_point(
+        bits = sdk.steer_pd(
             p.x, p.y, p.vx, p.vy, tx, ty,
-            tvx=b.vx * 0.5, tvy=b.vy * 0.5, brake_lead=0.14, sprint=use_sprint,
+            tvx=b.vx * 0.5, tvy=b.vy * 0.5, arrive_tau=2.2, max_speed=4.8, deadband=1.5, sprint=use_sprint,
         )
         crv = 0
         reached = sdk.can_kick(
@@ -1082,6 +1082,8 @@ class GoalkeeperArcSkill(PlayerSkill):
 
         # 1. Check predicted ball trajectory for an incoming shot crossing our goal line
         shot_y: float | None = None
+        shot_x: float = line_x
+        shot_t: int = -1
         if pred is not None and pred.count > 0 and b.vx < -0.8:
             xs, ys = pred.xs, pred.ys
             for t in range(1, pred.count + 1):
@@ -1090,47 +1092,66 @@ class GoalkeeperArcSkill(PlayerSkill):
                     frac = (line_x - xs[t - 1]) / dx if abs(dx) > 1e-9 else 0.0
                     cy = ys[t - 1] + (ys[t] - ys[t - 1]) * frac
                     if -(gh + 22.0) <= cy <= (gh + 22.0):
-                        shot_y = max(-(gh - 12.0), min(gh - 12.0, cy))
+                        shot_y = max(-(gh - 8.0), min(gh - 8.0, cy))
+                        shot_t = t
                     break
             # Extended 96-tick vision for fast long-range shots when pred horizon is shorter
             if shot_y is None and b.vx < -2.0 and pred.count < 96:
-                crossed, cy, _ct, _vx, _vy = pred.predict_to_x(
+                crossed, cy, ct, _vx, _vy = pred.predict_to_x(
                     b.x, b.y, b.vx, b.vy, b.omega,
                     target_x=line_x, max_ticks=96,
                 )
                 if crossed and -(gh + 24.0) <= cy <= (gh + 24.0):
-                    shot_y = max(-(gh - 12.0), min(gh - 12.0, cy))
+                    shot_y = max(-(gh - 8.0), min(gh - 8.0, cy))
+                    shot_t = ct
+            # Step up to earliest reachable intercept point inside goal box if possible
+            if shot_y is not None and shot_t > 1:
+                gk_spd = p.effective_accel(True)
+                for t in range(1, min(shot_t, pred.count) + 1):
+                    tx_i, ty_i = xs[t], ys[t]
+                    if tx_i < line_x - 4.0:
+                        break
+                    if tx_i <= -pw + 92.0 and abs(ty_i) <= gh + 10.0:
+                        est_t = math.hypot(tx_i - p.x, ty_i - p.y) / max(3.2, gk_spd * 22.0)
+                        if est_t <= t:
+                            shot_x = max(-pw + 14.0, min(-pw + 88.0, tx_i))
+                            shot_y = max(-(gh - 8.0), min(gh - 8.0, ty_i))
+                            break
 
         if shot_y is not None:
-            tx, ty = line_x, shot_y
-            need_sprint = p.stamina_ratio > self.min_sprint_stamina_ratio and abs(p.y - ty) > 6.0
-            bits = sdk.steer_to_point(
-                p.x, p.y, p.vx, p.vy, tx, ty, deadband=1.5, brake_lead=0.28, sprint=need_sprint
+            tx, ty = shot_x, shot_y
+            need_sprint = p.stamina_ratio > self.min_sprint_stamina_ratio and (
+                abs(p.y - ty) > 20.0 or (shot_t <= 36 and abs(p.y - ty) > 12.0)
+            )
+            bits = sdk.steer_pd(
+                p.x, p.y, p.vx, p.vy, tx, ty, arrive_tau=2.0, max_speed=4.8, deadband=2.0, sprint=need_sprint
             )
         else:
-            # 2. Exact post-to-post angle bisector between (-pw, -gh) and (-pw, +gh)
-            v1x, v1y = -pw - b.x, -gh - b.y
-            v2x, v2y = -pw - b.x, gh - b.y
-            l1 = math.hypot(v1x, v1y)
-            l2 = math.hypot(v2x, v2y)
-            if l1 > 1e-6 and l2 > 1e-6:
-                bx_u = v1x / l1 + v2x / l2
-                by_u = v1y / l1 + v2y / l2
-                bl = math.hypot(bx_u, by_u)
-                if bl > 1e-6 and abs(bx_u) > 1e-6:
-                    # Intersect bisector ray from ball with target arc depth
-                    depth_frac = max(0.0, min(1.0, (b.x + pw) / (pw * 1.2)))
-                    tx = -pw + self.min_depth + (self.max_depth - self.min_depth) * depth_frac
-                    if b.x < -pw + 350.0:
-                        tx = min(tx, max(-pw + self.min_depth, b.x - 140.0))
-                    s = (tx - b.x) / (bx_u / bl)
-                    ty = b.y + (by_u / bl) * s
-                else:
-                    tx, ty = line_x, 0.0
+            # Post-to-post angle bisector with far-post safety clamp & fast retreat on threat
+            d_top = math.hypot(b.x + pw, b.y + gh)
+            d_bot = math.hypot(b.x + pw, b.y - gh)
+            if d_top + d_bot > 1e-6:
+                w_top = 1.0 / max(d_top, 1.0)
+                w_bot = 1.0 / max(d_bot, 1.0)
+                bis_y = ((-gh) * w_top + gh * w_bot) / (w_top + w_bot)
+                y_clamp = max(16.0, gh - 32.0)
+                ty = max(-y_clamp, min(y_clamp, 0.68 * bis_y + 0.32 * max(-gh, min(gh, b.y))))
             else:
-                tx, ty = line_x, 0.0
-            ty = max(-(gh - 18.0), min(gh - 18.0, ty))
-            bits = sdk.steer_to_point(p.x, p.y, p.vx, p.vy, tx, ty, deadband=5.0, sprint=False)
+                ty = 0.0
+            if b.vx < -1.4 or b.x < -pw * 0.35:
+                tx = -pw + self.min_depth
+                tau = 3.2
+                db = 6.0
+                need_sprint = p.stamina_ratio > 0.60 and p.x > -pw + 105.0
+            else:
+                depth = self.min_depth + max(0.0, (b.x + pw) / (2.0 * pw)) * (self.max_depth - self.min_depth)
+                tx = -pw + depth
+                tau = 5.2
+                db = 12.0
+                need_sprint = False
+            bits = sdk.steer_pd(
+                p.x, p.y, p.vx, p.vy, tx, ty, arrive_tau=tau, max_speed=3.4, deadband=db, sprint=need_sprint
+            )
 
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1519,10 +1540,10 @@ class PassingSkill(PlayerSkill):
                 margin=8.0, deadband=2.0, sprint=use_sprint,
             )
         else:
-            bits = sdk.steer_to_point(
+            bits = sdk.steer_pd(
                 p.x, p.y, p.vx, p.vy, ax, ay,
                 tvx=b.vx * 0.75, tvy=b.vy * 0.75,
-                deadband=1.5, brake_lead=0.16, sprint=use_sprint,
+                arrive_tau=2.2, max_speed=4.8, deadband=1.5, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1731,6 +1752,48 @@ class CurvedShotSkill(PlayerSkill):
     ) -> tuple[int, int, SkillStatus]:
         p = state.my_players[slot]
         b = state.ball
+        # Instant live-tick shot check: if already in kick range, test ACTUAL kick vector right now!
+        if sdk.can_kick(
+            p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
+        ):
+            kdx, kdy = b.x - p.x, b.y - p.y
+            kd = math.hypot(kdx, kdy)
+            if kd > 1e-6 and kdx > 0.0:
+                knx, kny = kdx / kd, kdy / kd
+                pw, gh = cfg.pitch_half_width, cfg.goal_half_height
+                walls = not cfg.soccer_rules_enabled
+                bp = pred if pred is not None else sdk.BallPredictor(cfg)
+                kick_mult = sdk.KICK_POWER_MULTS[self.kick_tier] if cfg.variable_kick_enabled else 1.0
+                base_kick = p.attributes.max_kick_strength if p.attributes is not None else 5.0
+                max_spin = p.attributes.max_spin_impulse if p.attributes is not None else 0.65
+                eff_kick = base_kick * kick_mult
+                svx = b.vx + knx * eff_kick
+                svy = b.vy + kny * eff_kick
+                curves = (0, -65, 65, -95, 95) if cfg.curve_shots_enabled else (0,)
+                best_live_sc = -1e9
+                best_live_crv = 0
+                for c_try in curves:
+                    om = b.omega * cfg.kick_spin_carryover + (c_try / 100.0) * max_spin
+                    if walls:
+                        hg, _ex, cy, _th, _bn = bp.predict_shot_arc(b.x, b.y, svx, svy, om, max_ticks=100, walls=True)
+                        if hg and abs(cy) <= gh - 8.0:
+                            clr = sdk.lane_min_clearance(b.x, b.y, pw, cy, state.opp_players, radius=sdk.PLAYER_RADIUS)
+                            if clr >= self.min_clearance:
+                                sc = clr * 2.0 + abs(cy) * 0.25
+                                if sc > best_live_sc:
+                                    best_live_sc = sc
+                                    best_live_crv = c_try
+                    else:
+                        hg, _ex, cy, _th, mclr = bp.predict_outdoor_shot(b.x, b.y, svx, svy, om, state.opp_players, max_ticks=110)
+                        if hg and abs(cy) <= gh - 10.0 and mclr >= self.min_clearance:
+                            sc = mclr * 2.5 + abs(cy) * 0.30
+                            if sc > best_live_sc:
+                                best_live_sc = sc
+                                best_live_crv = c_try
+                if best_live_sc > -1e8:
+                    bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
+                    return bits, best_live_crv, SkillStatus.DONE
+
         tx, ty, crv = self._choose_shot(state, cfg, slot, pred)
         dx, dy = tx - b.x, ty - b.y
         d = math.hypot(dx, dy)
@@ -1760,10 +1823,10 @@ class CurvedShotSkill(PlayerSkill):
                 margin=8.0, deadband=2.0, sprint=use_sprint,
             )
         else:
-            bits = sdk.steer_to_point(
+            bits = sdk.steer_pd(
                 p.x, p.y, p.vx, p.vy, ax, ay,
                 tvx=b.vx * 0.75, tvy=b.vy * 0.75,
-                deadband=1.5, brake_lead=0.14, sprint=use_sprint,
+                arrive_tau=2.0, max_speed=4.8, deadband=1.5, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1928,10 +1991,10 @@ class OneTouchRedirectSkill(PlayerSkill):
         stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 2.0
         tx = ix - ux * stage_d
         ty = iy - uy * stage_d
-        bits = sdk.steer_to_point(
+        bits = sdk.steer_pd(
             p.x, p.y, p.vx, p.vy, tx, ty,
             tvx=b.vx * 0.5, tvy=b.vy * 0.5,
-            deadband=1.5, brake_lead=0.12, sprint=use_sprint,
+            arrive_tau=2.0, max_speed=4.8, deadband=1.5, sprint=use_sprint,
         )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
