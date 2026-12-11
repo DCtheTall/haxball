@@ -1085,7 +1085,7 @@ class GoalkeeperArcSkill(PlayerSkill):
         shot_y: float | None = None
         shot_x: float = line_x
         shot_t: int = -1
-        if pred is not None and pred.count > 0 and b.vx < -0.8:
+        if pred is not None and pred.count > 0 and b.vx < -0.25:
             xs, ys = pred.xs, pred.ys
             for t in range(1, pred.count + 1):
                 if xs[t] <= line_x <= xs[t - 1]:
