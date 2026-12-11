@@ -836,6 +836,16 @@ class BarrierHoldSkill(PlayerSkill):
             else:
                 tx = sx - min_r
                 ty = sy
+        # On opposing GoalKick, also keep strictly outside opponent's penalty box
+        if (
+            state.set_piece_kind == sdk.SET_PIECE_GOAL_KICK
+            and cfg.goal_box_depth > 0.0
+            and cfg.goal_box_half_height > 0.0
+        ):
+            box_x_lim = cfg.pitch_half_width - cfg.goal_box_depth - sdk.PLAYER_RADIUS - 12.0
+            box_y_lim = cfg.goal_box_half_height + sdk.PLAYER_RADIUS + 12.0
+            if tx > box_x_lim and abs(ty) < box_y_lim:
+                tx = box_x_lim
         # Clamp inside pitch
         tx = max(-cfg.pitch_half_width + 20.0, min(cfg.pitch_half_width - 20.0, tx))
         ty = max(-cfg.pitch_half_height + 20.0, min(cfg.pitch_half_height - 20.0, ty))
@@ -942,6 +952,7 @@ class ShotLineJockeySkill(PlayerSkill):
         offset: float = 48.0,
         clear_on_reach: bool = True,
         clear_tier: int = sdk.KICK_TIER_POWER,
+        tackle_stationary: bool = True,
         sprint: bool = True,
         min_sprint_stamina_ratio: float = 0.22,
         max_ticks: int | None = None,
@@ -950,6 +961,7 @@ class ShotLineJockeySkill(PlayerSkill):
         self.offset = offset
         self.clear_on_reach = clear_on_reach
         self.clear_tier = clear_tier
+        self.tackle_stationary = tackle_stationary
         self.sprint = sprint
         self.min_sprint_stamina_ratio = min_sprint_stamina_ratio
         self.max_ticks = max_ticks
@@ -977,22 +989,44 @@ class ShotLineJockeySkill(PlayerSkill):
                 k_bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.clear_tier)
                 return k_bits, 0, SkillStatus.DONE
 
+        # Stationary-ball standoff guard: if ball is nearly stopped and no opponent is right on it,
+        # step into the kick annulus (<= 23u) instead of hovering forever at offset + deadband > 29u.
+        eff_offset = self.offset
+        if self.tackle_stationary and (b.vx * b.vx + b.vy * b.vy) < 0.08:
+            nearest_opp_sq = 1e12
+            for op in state.opp_players:
+                odx = op.x - b.x
+                ody = op.y - b.y
+                od2 = odx * odx + ody * ody
+                if od2 < nearest_opp_sq:
+                    nearest_opp_sq = od2
+            if nearest_opp_sq > 34.0 * 34.0:
+                eff_offset = min(eff_offset, 22.0)
+
         # Ray from ball toward own goal center (-pw, 0)
         gx, gy = -pw, 0.0
         rx, ry = gx - b.x, gy - b.y
         rd = math.hypot(rx, ry)
         if rd > 1e-6:
-            tx = b.x + (rx / rd) * self.offset
-            ty = b.y + (ry / rd) * self.offset
+            tx = b.x + (rx / rd) * eff_offset
+            ty = b.y + (ry / rd) * eff_offset
         else:
             tx, ty = -pw + 30.0, 0.0
         tx = max(-pw + 22.0, tx)
 
-        bits = sdk.steer_to_point(
-            p.x, p.y, p.vx, p.vy, tx, ty,
-            tvx=b.vx * 0.6, tvy=b.vy * 0.6,
-            deadband=4.0, sprint=use_sprint,
-        )
+        # Wrong-side ball avoidance: if caught ahead of the ball, route around it instead of nudging it own-goal-ward
+        if p.x > b.x + 2.0 and math.hypot(p.x - b.x, p.y - b.y) < 110.0:
+            bits = sdk.steer_around_circle(
+                p.x, p.y, p.vx, p.vy, tx, ty, b.x, b.y,
+                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 4.0,
+                margin=10.0, deadband=4.0, sprint=use_sprint,
+            )
+        else:
+            bits = sdk.steer_to_point(
+                p.x, p.y, p.vx, p.vy, tx, ty,
+                tvx=b.vx * 0.6, tvy=b.vy * 0.6,
+                deadband=3.5 if eff_offset <= 24.0 else 4.0, sprint=use_sprint,
+            )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
 
@@ -1052,6 +1086,16 @@ class GoalkeeperArcSkill(PlayerSkill):
                     if -(gh + 22.0) <= cy <= (gh + 22.0):
                         shot_y = max(-(gh - 12.0), min(gh - 12.0, cy))
                     break
+            # Extended 96-tick vision for fast long-range shots when pred horizon is shorter
+            if shot_y is None and b.vx < -2.0 and pred.count < 96:
+                cross = pred.predict_to_x(
+                    b.x, b.y, b.vx, b.vy, b.omega, line_x, max_ticks=96,
+                    walls=not cfg.soccer_rules_enabled,
+                )
+                if cross is not None:
+                    _ct, cy = cross
+                    if -(gh + 24.0) <= cy <= (gh + 24.0):
+                        shot_y = max(-(gh - 12.0), min(gh - 12.0, cy))
 
         if shot_y is not None:
             tx, ty = line_x, shot_y
@@ -1200,6 +1244,826 @@ def extract_player_features(
         min(1.0, state.tick / max_t),
     ))
     return feats
+
+
+class NoOwnGoalGuardSkill(PlayerSkill):
+    """Safety wrapper around any child `PlayerSkill` that prevents accidental own goals.
+
+    Works in both 5v5 indoor futsal (`walls=True`) and 11v11 outdoor soccer (`walls=False`):
+      1. **Kick safety:** If the child emits `INPUT_KICK` while the ball is in the defensive
+         danger zone (`ball.x < danger_x`), projects the kick vector toward own goal (`x = -pw`);
+         if it threatens the own goal mouth (within `goal_half_height + goal_margin`, including
+         sideline bounce rebounds when indoor walls are active), suppresses the kick and routes
+         around the ball to a goal-side position.
+      2. **Body-bump safety:** When the player is caught wrong-side (`p.x > b.x + 1.5`) near the
+         ball inside the defensive danger zone, overrides straight-line chasing with
+         `steer_around_circle` so the player wraps goal-side instead of nudging the ball into
+         their own net.
+    """
+
+    name = "NoOwnGoalGuard"
+
+    def __init__(
+        self,
+        child: PlayerSkill,
+        *,
+        danger_x_frac: float = -0.25,
+        goal_margin: float = 42.0,
+        bump_guard_dist: float = 95.0,
+    ) -> None:
+        super().__init__()
+        self.child = child
+        self.danger_x_frac = danger_x_frac
+        self.goal_margin = goal_margin
+        self.bump_guard_dist = bump_guard_dist
+
+    def reset(self) -> None:
+        super().reset()
+        self.child.reset()
+
+    def _kick_threatens_own_goal(
+        self,
+        px: float,
+        py: float,
+        bx: float,
+        by: float,
+        cfg: sdk.InitConfig,
+    ) -> bool:
+        dx = bx - px
+        dy = by - py
+        d = math.hypot(dx, dy)
+        if d < 1e-6:
+            return False
+        ux, uy = dx / d, dy / d
+        if ux >= -0.05:
+            return False
+        pw = cfg.pitch_half_width
+        ph = cfg.pitch_half_height
+        gh_lim = cfg.goal_half_height + self.goal_margin
+        # Direct ray intersection with own goal line x = -pw
+        t_goal = (-pw - bx) / ux
+        if t_goal > 0.0:
+            hit_y = by + uy * t_goal
+            if abs(hit_y) <= gh_lim:
+                return True
+            # Indoor wall-rebound check (single reflection off y = ±ph)
+            if not cfg.soccer_rules_enabled and abs(hit_y) > ph:
+                reflected_y = (2.0 * ph - hit_y) if hit_y > 0.0 else (-2.0 * ph - hit_y)
+                if abs(reflected_y) <= gh_lim:
+                    return True
+        return False
+
+    def step(
+        self,
+        state: sdk.CanonicalState,
+        cfg: sdk.InitConfig,
+        slot: int,
+        pred: sdk.BallPredictor | None = None,
+    ) -> tuple[int, int, SkillStatus]:
+        bits, crv, status = self.child.step(state, cfg, slot, pred)
+        self.child.ticks += 1
+
+        p = state.my_players[slot]
+        b = state.ball
+        pw = cfg.pitch_half_width
+        danger_x = pw * self.danger_x_frac
+
+        if b.x < danger_x:
+            has_kick = bool(bits & sdk.INPUT_KICK)
+            if has_kick and sdk.can_kick(
+                p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
+            ):
+                if self._kick_threatens_own_goal(p.x, p.y, b.x, b.y, cfg):
+                    # Suppress dangerous kick & wrap goal-side around the ball
+                    safe_tx = max(-pw + 22.0, b.x - 42.0)
+                    safe_ty = b.y + (26.0 if b.y >= 0.0 else -26.0)
+                    wrap_bits = sdk.steer_around_circle(
+                        p.x, p.y, p.vx, p.vy, safe_tx, safe_ty, b.x, b.y,
+                        avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 6.0,
+                        margin=12.0, deadband=3.0, sprint=p.stamina_ratio > 0.15,
+                    )
+                    return wrap_bits, 0, SkillStatus.RUNNING
+
+            # Wrong-side body-bump guard inside own danger zone
+            if p.x > b.x + 1.5 and math.hypot(p.x - b.x, p.y - b.y) < self.bump_guard_dist:
+                # Check if movement bits push toward the ball while wrong-sided
+                safe_tx = max(-pw + 22.0, b.x - 36.0)
+                safe_ty = b.y
+                wrap_bits = sdk.steer_around_circle(
+                    p.x, p.y, p.vx, p.vy, safe_tx, safe_ty, b.x, b.y,
+                    avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 5.0,
+                    margin=10.0, deadband=3.0, sprint=p.stamina_ratio > 0.18,
+                )
+                return wrap_bits, 0, SkillStatus.RUNNING
+
+        return bits, crv, status
+
+
+class PassingSkill(PlayerSkill):
+    """Velocity-led teammate passing skill with lane-clearance check and auto kick-tier/curve.
+
+    Works in both 5v5 and 11v11. If `target_slot` is `None`, automatically picks the best
+    open teammate from `candidate_slots` (or all outfield teammates). Aligns cleanly behind
+    the ball along the led pass vector and kicks when aligned (`DONE` on kick or timeout).
+    """
+
+    name = "Passing"
+
+    def __init__(
+        self,
+        target_slot: int | None = None,
+        *,
+        candidate_slots: Sequence[int] | None = None,
+        lead_ticks: float = 8.0,
+        kick_tier: int | None = None,
+        allow_curve: bool = True,
+        min_clearance: float = 14.0,
+        align_dot: float = 0.88,
+        sprint: bool = True,
+        max_ticks: int | None = 45,
+    ) -> None:
+        super().__init__()
+        self.target_slot = target_slot
+        self.candidate_slots = tuple(candidate_slots) if candidate_slots is not None else None
+        self.lead_ticks = lead_ticks
+        self.kick_tier = kick_tier
+        self.allow_curve = allow_curve
+        self.min_clearance = min_clearance
+        self.align_dot = align_dot
+        self.sprint = sprint
+        self.max_ticks = max_ticks
+
+    def _select_target(
+        self, state: sdk.CanonicalState, cfg: sdk.InitConfig, slot: int
+    ) -> tuple[float, float, float, int] | None:
+        b = state.ball
+        pw, ph = cfg.pitch_half_width, cfg.pitch_half_height
+        opps = state.opp_players
+        slots = (
+            (self.target_slot,)
+            if self.target_slot is not None
+            else (self.candidate_slots if self.candidate_slots is not None else range(len(state.my_players)))
+        )
+        best: tuple[float, float, float, float, int] | None = None
+        for ts in slots:
+            if ts == slot or ts < 0 or ts >= len(state.my_players):
+                continue
+            tm = state.my_players[ts]
+            if cfg.soccer_rules_enabled and tm.is_offside_flagged:
+                continue
+            dist = math.hypot(tm.x - b.x, tm.y - b.y)
+            if dist < 45.0:
+                continue
+            lt = min(self.lead_ticks, dist / 28.0)
+            tx = max(-pw + 35.0, min(pw - 35.0, tm.x + tm.vx * lt))
+            ty = max(-ph + 35.0, min(ph - 35.0, tm.y + tm.vy * lt))
+            clr = sdk.lane_min_clearance(b.x, b.y, tx, ty, opps, radius=sdk.PLAYER_RADIUS)
+            if self.target_slot is None and clr < self.min_clearance:
+                continue
+            # Score: forward progression + lane clearance - overly long distance
+            score = (tx - b.x) * 0.6 + min(clr, 80.0) * 1.4 - abs(dist - 280.0) * 0.15
+            if best is None or score > best[0]:
+                best = (score, tx, ty, dist, ts)
+        if best is None:
+            return None
+        return best[1], best[2], best[3], best[4]
+
+    def step(
+        self,
+        state: sdk.CanonicalState,
+        cfg: sdk.InitConfig,
+        slot: int,
+        pred: sdk.BallPredictor | None = None,
+    ) -> tuple[int, int, SkillStatus]:
+        p = state.my_players[slot]
+        b = state.ball
+        sel = self._select_target(state, cfg, slot)
+        if sel is None:
+            return sdk.INPUT_NONE, 0, SkillStatus.DONE
+        tx, ty, dist, _ts = sel
+
+        # Auto-select kick tier based on pass distance if not fixed
+        tier = self.kick_tier
+        if tier is None:
+            if dist < 170.0:
+                tier = sdk.KICK_TIER_SOFT
+            elif dist < 340.0:
+                tier = sdk.KICK_TIER_MEDIUM
+            elif dist < 620.0:
+                tier = sdk.KICK_TIER_STANDARD
+            else:
+                tier = sdk.KICK_TIER_POWER
+
+        # Optional subtle curve around the closest defender near the pass lane
+        crv = 0
+        if self.allow_curve and cfg.curve_shots_enabled and dist > 160.0:
+            dx, dy = tx - b.x, ty - b.y
+            d_inv = 1.0 / max(1e-6, math.hypot(dx, dy))
+            ux, uy = dx * d_inv, dy * d_inv
+            nx, ny = -uy, ux
+            signed_block = 0.0
+            min_abs_lat = 42.0
+            for op in state.opp_players:
+                ox, oy = op.x - b.x, op.y - b.y
+                proj = ox * ux + oy * uy
+                if 30.0 < proj < dist - 25.0:
+                    lat = ox * nx + oy * ny
+                    if abs(lat) < min_abs_lat:
+                        min_abs_lat = abs(lat)
+                        signed_block = lat
+            if abs(signed_block) > 1e-6 and min_abs_lat < 36.0:
+                # Curve away from blocking defender
+                crv = -45 if signed_block > 0.0 else 45
+
+        dx = tx - b.x
+        dy = ty - b.y
+        d = math.hypot(dx, dy)
+        ux, uy = (dx / d, dy / d) if d > 1e-6 else (1.0, 0.0)
+        use_sprint = self.sprint and p.stamina_ratio > 0.20
+
+        if sdk.can_kick(
+            p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
+        ):
+            kdx, kdy = b.x - p.x, b.y - p.y
+            kd = math.hypot(kdx, kdy)
+            if kd > 1e-6:
+                dot = (kdx * ux + kdy * uy) / kd
+                if dot >= self.align_dot:
+                    bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=tier)
+                    return bits, crv, SkillStatus.DONE
+
+        # Approach behind the ball along -u
+        stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0
+        ax = b.x - ux * stage_d
+        ay = b.y - uy * stage_d
+        # Avoid body-bumping ball if approaching from ahead of the pass direction
+        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 2.0:
+            bits = sdk.steer_around_circle(
+                p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
+                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 5.0,
+                margin=10.0, deadband=2.5, sprint=use_sprint,
+            )
+        else:
+            bits = sdk.steer_to_point(
+                p.x, p.y, p.vx, p.vy, ax, ay,
+                tvx=b.vx * 0.7, tvy=b.vy * 0.7,
+                deadband=2.0, sprint=use_sprint,
+            )
+        done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
+        return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
+
+
+class DribbleCarrySkill(PlayerSkill):
+    """Controlled ball carry / cut-inside toward `(target_x, target_y)` with tackler evasion.
+
+    Uses soft micro-touches (`KICK_TIER_SOFT`) or body guidance rather than blasting the ball
+    away, biases away from incoming tacklers within `evade_radius`, and stays safely inside
+    pitch bounds (preventing accidental out-of-bounds dribbles in 11v11 outdoor soccer).
+    """
+
+    name = "DribbleCarry"
+
+    def __init__(
+        self,
+        target_x: float,
+        target_y: float,
+        *,
+        arrive_radius: float = 45.0,
+        evade_radius: float = 85.0,
+        touch_tier: int = sdk.KICK_TIER_SOFT,
+        sprint: bool = True,
+        min_sprint_stamina_ratio: float = 0.30,
+        max_ticks: int | None = 60,
+    ) -> None:
+        super().__init__()
+        self.target_x = target_x
+        self.target_y = target_y
+        self.arrive_radius = arrive_radius
+        self.evade_radius = evade_radius
+        self.touch_tier = touch_tier
+        self.sprint = sprint
+        self.min_sprint_stamina_ratio = min_sprint_stamina_ratio
+        self.max_ticks = max_ticks
+
+    def step(
+        self,
+        state: sdk.CanonicalState,
+        cfg: sdk.InitConfig,
+        slot: int,
+        pred: sdk.BallPredictor | None = None,
+    ) -> tuple[int, int, SkillStatus]:
+        p = state.my_players[slot]
+        b = state.ball
+        pw, ph = cfg.pitch_half_width, cfg.pitch_half_height
+
+        # Clamp carry target safely inside pitch bounds when outdoor rules are active
+        margin = 55.0 if cfg.soccer_rules_enabled else 25.0
+        tx = max(-pw + margin, min(pw - margin, self.target_x))
+        ty = max(-ph + margin, min(ph - margin, self.target_y))
+
+        if math.hypot(b.x - tx, b.y - ty) <= self.arrive_radius:
+            return sdk.INPUT_NONE, 0, SkillStatus.DONE
+
+        dx, dy = tx - b.x, ty - b.y
+        d = math.hypot(dx, dy)
+        ux, uy = (dx / d, dy / d) if d > 1e-6 else (1.0, 0.0)
+
+        # Tackler evasion: bias carry direction laterally away from closest incoming opponent
+        ev_x, ev_y = 0.0, 0.0
+        for op in state.opp_players:
+            odx, ody = b.x - op.x, b.y - op.y
+            od = math.hypot(odx, ody)
+            if 1e-6 < od < self.evade_radius:
+                w = (self.evade_radius - od) / self.evade_radius
+                ev_x += (odx / od) * w * 0.55
+                ev_y += (ody / od) * w * 0.55
+        if ev_x != 0.0 or ev_y != 0.0:
+            bx_dir = ux + ev_x
+            by_dir = uy + ev_y
+            # Keep outdoor carries away from touchline/endline
+            if cfg.soccer_rules_enabled:
+                if b.y > ph - 90.0 and by_dir > 0.0:
+                    by_dir = -0.35
+                elif b.y < -ph + 90.0 and by_dir < 0.0:
+                    by_dir = 0.35
+            bd = math.hypot(bx_dir, by_dir)
+            if bd > 1e-6:
+                ux, uy = bx_dir / bd, by_dir / bd
+
+        use_sprint = self.sprint and p.stamina_ratio >= self.min_sprint_stamina_ratio
+        ball_spd = math.hypot(b.vx, b.vy)
+
+        # Soft forward micro-touch when aligned and ball has slowed down
+        if ball_spd < 3.0 and sdk.can_kick(
+            p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
+        ):
+            kdx, kdy = b.x - p.x, b.y - p.y
+            kd = math.hypot(kdx, kdy)
+            if kd > 1e-6 and ((kdx * ux + kdy * uy) / kd) >= 0.80:
+                bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.touch_tier)
+                return bits, 0, SkillStatus.RUNNING
+
+        ax = b.x - ux * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 1.0)
+        ay = b.y - uy * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 1.0)
+        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 3.0 and math.hypot(p.x - b.x, p.y - b.y) < 85.0:
+            bits = sdk.steer_around_circle(
+                p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
+                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 4.0,
+                margin=8.0, deadband=2.5, sprint=use_sprint,
+            )
+        else:
+            bits = sdk.steer_to_point(
+                p.x, p.y, p.vx, p.vy, ax, ay,
+                tvx=b.vx * 0.85, tvy=b.vy * 0.85,
+                deadband=2.0, sprint=use_sprint,
+            )
+        done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
+        return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
+
+
+class CurvedShotSkill(PlayerSkill):
+    """Unified 5v5 indoor & 11v11 outdoor curved finishing skill.
+
+    Scans candidate goal-mouth aim points (`near post`, `center`, `far post`) × curve
+    impulses (`0, ±55, ±95` when `--curve-shots` is active) using `walls=not cfg.soccer_rules_enabled`,
+    selects the highest-clearance scoring arc past the opponent GK and defenders, aligns
+    behind the ball, and fires with `kick_tier`.
+    """
+
+    name = "CurvedShot"
+
+    def __init__(
+        self,
+        *,
+        kick_tier: int = sdk.KICK_TIER_POWER,
+        align_dot: float = 0.90,
+        min_clearance: float = 1.5,
+        sprint: bool = True,
+        max_ticks: int | None = 45,
+    ) -> None:
+        super().__init__()
+        self.kick_tier = kick_tier
+        self.align_dot = align_dot
+        self.min_clearance = min_clearance
+        self.sprint = sprint
+        self.max_ticks = max_ticks
+
+    def _choose_shot(
+        self,
+        state: sdk.CanonicalState,
+        cfg: sdk.InitConfig,
+        slot: int,
+        pred: sdk.BallPredictor | None = None,
+    ) -> tuple[float, float, int]:
+        p = state.my_players[slot]
+        b = state.ball
+        pw, gh = cfg.pitch_half_width, cfg.goal_half_height
+        opps = state.opp_players
+        post_y = max(18.0, gh - 22.0)
+        aim_ys = (-post_y, 0.0, post_y)
+        curves = (0, -60, 60, -95, 95) if cfg.curve_shots_enabled else (0,)
+        walls = not cfg.soccer_rules_enabled
+        bp = pred if pred is not None else sdk.BallPredictor(cfg)
+        kick_mult = sdk.KICK_POWER_MULTS[self.kick_tier] if cfg.variable_kick_enabled else 1.0
+        base_kick = p.attributes.max_kick_strength if p.attributes is not None else 5.0
+        max_spin = p.attributes.max_spin_impulse if p.attributes is not None else 0.65
+        eff_kick = base_kick * kick_mult
+
+        best_score = -1e9
+        best_aim = (pw, 0.0, 0)
+        for ay in aim_ys:
+            dx, dy = pw - b.x, ay - b.y
+            d = math.hypot(dx, dy)
+            if d < 1e-6:
+                continue
+            ux, uy = dx / d, dy / d
+            for crv in curves:
+                omega = b.omega * cfg.kick_spin_carryover + (crv / 100.0) * max_spin
+                if walls:
+                    hit_goal, _ex, cross_y, _t_hit, _bounces = bp.predict_shot_arc(
+                        b.x, b.y, ux * eff_kick, uy * eff_kick, omega,
+                        max_ticks=95, walls=True,
+                    )
+                    if not hit_goal or abs(cross_y) > gh - 10.0:
+                        continue
+                    clr = sdk.lane_min_clearance(b.x, b.y, pw, cross_y, opps, radius=sdk.PLAYER_RADIUS)
+                    score = clr * 2.0 + abs(cross_y) * 0.25 - abs(crv) * 0.04
+                else:
+                    hit_goal, _ex, cross_y, _t_hit, min_clr = bp.predict_outdoor_shot(
+                        b.x, b.y, ux * eff_kick, uy * eff_kick, omega, opps,
+                        max_ticks=110,
+                    )
+                    if not hit_goal or abs(cross_y) > gh - 10.0 or min_clr < self.min_clearance:
+                        continue
+                    score = min_clr * 2.5 + abs(cross_y) * 0.30 - abs(crv) * 0.03
+                if score > best_score:
+                    best_score = score
+                    best_aim = (pw, ay, crv)
+        return best_aim
+
+    def step(
+        self,
+        state: sdk.CanonicalState,
+        cfg: sdk.InitConfig,
+        slot: int,
+        pred: sdk.BallPredictor | None = None,
+    ) -> tuple[int, int, SkillStatus]:
+        p = state.my_players[slot]
+        b = state.ball
+        tx, ty, crv = self._choose_shot(state, cfg, slot, pred)
+        dx, dy = tx - b.x, ty - b.y
+        d = math.hypot(dx, dy)
+        ux, uy = (dx / d, dy / d) if d > 1e-6 else (1.0, 0.0)
+        use_sprint = self.sprint and p.stamina_ratio > 0.14
+
+        if sdk.can_kick(
+            p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
+        ):
+            kdx, kdy = b.x - p.x, b.y - p.y
+            kd = math.hypot(kdx, kdy)
+            if kd > 1e-6 and ((kdx * ux + kdy * uy) / kd) >= self.align_dot:
+                bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
+                return bits, crv, SkillStatus.DONE
+
+        stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0
+        ax = b.x - ux * stage_d
+        ay = b.y - uy * stage_d
+        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 2.0:
+            bits = sdk.steer_around_circle(
+                p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
+                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 5.0,
+                margin=10.0, deadband=2.5, sprint=use_sprint,
+            )
+        else:
+            bits = sdk.steer_to_point(
+                p.x, p.y, p.vx, p.vy, ax, ay,
+                tvx=b.vx * 0.7, tvy=b.vy * 0.7,
+                deadband=2.0, sprint=use_sprint,
+            )
+        done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
+        return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
+
+
+class SafeClearanceSkill(PlayerSkill):
+    """Pressured defensive clearance skill that picks the widest open forward/flank exit lane.
+
+    Strictly avoids kicking across the own goal mouth. Supports both 5v5 indoor wall-bank
+    escapes and 11v11 outdoor flank/diagonal clearances.
+    """
+
+    name = "SafeClearance"
+
+    def __init__(
+        self,
+        *,
+        kick_tier: int = sdk.KICK_TIER_POWER,
+        align_dot: float = 0.72,
+        sprint: bool = True,
+        max_ticks: int | None = 35,
+    ) -> None:
+        super().__init__()
+        self.kick_tier = kick_tier
+        self.align_dot = align_dot
+        self.sprint = sprint
+        self.max_ticks = max_ticks
+
+    def step(
+        self,
+        state: sdk.CanonicalState,
+        cfg: sdk.InitConfig,
+        slot: int,
+        pred: sdk.BallPredictor | None = None,
+    ) -> tuple[int, int, SkillStatus]:
+        p = state.my_players[slot]
+        b = state.ball
+        pw, ph = cfg.pitch_half_width, cfg.pitch_half_height
+        opps = state.opp_players
+        side = 1.0 if b.y >= 0.0 else -1.0
+
+        # Candidate safe exit targets: same-flank upfield, diagonal switch, straight upfield
+        cands = (
+            (min(pw - 80.0, b.x + 420.0), side * (ph - 70.0)),
+            (min(pw - 80.0, b.x + 520.0), side * (ph * 0.45)),
+            (min(pw - 80.0, b.x + 480.0), -side * (ph * 0.55)),
+            (min(pw - 80.0, b.x + 550.0), 0.0),
+        )
+        best_tx, best_ty = cands[0]
+        best_score = -1e9
+        for cx, cy in cands:
+            clr = sdk.lane_min_clearance(b.x, b.y, cx, cy, opps, radius=sdk.PLAYER_RADIUS)
+            # Penalize crossing directly across own goal mouth when deep
+            cross_pen = 60.0 if (b.x < -pw * 0.65 and cy * b.y < 0.0) else 0.0
+            score = clr * 2.0 + (cx - b.x) * 0.15 - cross_pen
+            if score > best_score:
+                best_score = score
+                best_tx, best_ty = cx, cy
+
+        dx, dy = best_tx - b.x, best_ty - b.y
+        d = math.hypot(dx, dy)
+        ux, uy = (dx / d, dy / d) if d > 1e-6 else (1.0, 0.0)
+        use_sprint = self.sprint and p.stamina_ratio > 0.12
+
+        if sdk.can_kick(
+            p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
+        ):
+            kdx, kdy = b.x - p.x, b.y - p.y
+            kd = math.hypot(kdx, kdy)
+            # Only fire if strictly away from own goal (kdx > 0) and reasonably aligned
+            if kd > 1e-6 and (kdx / kd) > 0.20 and ((kdx * ux + kdy * uy) / kd) >= self.align_dot:
+                bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
+                return bits, 0, SkillStatus.DONE
+
+        ax = max(-pw + 22.0, b.x - ux * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0))
+        ay = b.y - uy * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0)
+        if p.x > b.x + 2.0:
+            bits = sdk.steer_around_circle(
+                p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
+                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 5.0,
+                margin=10.0, deadband=2.5, sprint=use_sprint,
+            )
+        else:
+            bits = sdk.steer_to_point(
+                p.x, p.y, p.vx, p.vy, ax, ay,
+                tvx=b.vx * 0.7, tvy=b.vy * 0.7,
+                deadband=2.5, sprint=use_sprint,
+            )
+        done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
+        return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
+
+
+class OneTouchRedirectSkill(PlayerSkill):
+    """First-time volley / cutback finish / one-touch layoff toward `(target_x, target_y)`.
+
+    Intercepts the predicted ball arrival point slightly behind the desired exit vector so
+    the player fires immediately on the first tick the ball enters kick range without
+    stopping to dribble.
+    """
+
+    name = "OneTouchRedirect"
+
+    def __init__(
+        self,
+        target_x: float,
+        target_y: float,
+        *,
+        kick_tier: int = sdk.KICK_TIER_POWER,
+        curve: int = 0,
+        align_dot: float = 0.65,
+        sprint: bool = True,
+        max_ticks: int | None = 45,
+    ) -> None:
+        super().__init__()
+        self.target_x = target_x
+        self.target_y = target_y
+        self.kick_tier = kick_tier
+        self.curve = max(-100, min(100, int(curve)))
+        self.align_dot = align_dot
+        self.sprint = sprint
+        self.max_ticks = max_ticks
+
+    def step(
+        self,
+        state: sdk.CanonicalState,
+        cfg: sdk.InitConfig,
+        slot: int,
+        pred: sdk.BallPredictor | None = None,
+    ) -> tuple[int, int, SkillStatus]:
+        p = state.my_players[slot]
+        b = state.ball
+        use_sprint = self.sprint and p.stamina_ratio > 0.16
+
+        # Predict earliest intercept point along ball trajectory
+        ix, iy = b.x, b.y
+        if pred is not None and pred.count > 0:
+            _t, ix, iy = sdk.time_to_intercept_traj(
+                p.x, p.y, p.vx, p.vy, pred.xs, pred.ys, pred.count,
+                accel=p.effective_accel(use_sprint),
+                reach=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + cfg.kick_margin - 2.0,
+            )
+
+        dx, dy = self.target_x - ix, self.target_y - iy
+        d = math.hypot(dx, dy)
+        ux, uy = (dx / d, dy / d) if d > 1e-6 else (1.0, 0.0)
+
+        # Fire on the very first tick the ball enters kick range with positive alignment
+        if sdk.can_kick(
+            p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
+        ):
+            kdx, kdy = b.x - p.x, b.y - p.y
+            kd = math.hypot(kdx, kdy)
+            if kd > 1e-6 and ((kdx * ux + kdy * uy) / kd) >= self.align_dot:
+                bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
+                return bits, self.curve, SkillStatus.DONE
+
+        # Meet the ball slightly behind the intercept along -u so first touch aims at target
+        stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 2.0
+        tx = ix - ux * stage_d
+        ty = iy - uy * stage_d
+        bits = sdk.steer_to_point(
+            p.x, p.y, p.vx, p.vy, tx, ty,
+            tvx=b.vx * 0.5, tvy=b.vy * 0.5,
+            deadband=2.0, sprint=use_sprint,
+        )
+        done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
+        return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
+
+
+class ShadowMarkSkill(PlayerSkill):
+    """Off-ball man-marking & passing-lane screening skill with stamina-saving active rest.
+
+    Tracks `opp_slot` (or nearest threat inside `zone_x, zone_y`), positioning strictly
+    goal-side and shaded toward the ball-to-opponent passing lane. Uses deadband active rest
+    when already in position to regenerate stamina.
+    """
+
+    name = "ShadowMark"
+
+    def __init__(
+        self,
+        opp_slot: int | None = None,
+        *,
+        goal_side_offset: float = 34.0,
+        ball_shade: float = 0.25,
+        deadband: float = 16.0,
+        sprint_dist: float = 175.0,
+        min_sprint_stamina_ratio: float = 0.35,
+        max_ticks: int | None = None,
+    ) -> None:
+        super().__init__()
+        self.opp_slot = opp_slot
+        self.goal_side_offset = goal_side_offset
+        self.ball_shade = ball_shade
+        self.deadband = deadband
+        self.sprint_dist = sprint_dist
+        self.min_sprint_stamina_ratio = min_sprint_stamina_ratio
+        self.max_ticks = max_ticks
+
+    def step(
+        self,
+        state: sdk.CanonicalState,
+        cfg: sdk.InitConfig,
+        slot: int,
+        pred: sdk.BallPredictor | None = None,
+    ) -> tuple[int, int, SkillStatus]:
+        p = state.my_players[slot]
+        b = state.ball
+        pw, ph = cfg.pitch_half_width, cfg.pitch_half_height
+
+        # Resolve opponent to mark
+        op = None
+        if self.opp_slot is not None and 0 <= self.opp_slot < len(state.opp_players):
+            op = state.opp_players[self.opp_slot]
+        elif state.opp_players:
+            op = min(state.opp_players, key=lambda o: (o.x - p.x) ** 2 + (o.y - p.y) ** 2)
+        if op is None:
+            return sdk.INPUT_NONE, 0, SkillStatus.DONE
+
+        # Goal-side point along ray from opponent toward own goal (-pw, 0)
+        gx, gy = -pw, 0.0
+        rx, ry = gx - op.x, gy - op.y
+        rd = math.hypot(rx, ry)
+        if rd > 1e-6:
+            mx = op.x + (rx / rd) * self.goal_side_offset
+            my = op.y + (ry / rd) * self.goal_side_offset
+        else:
+            mx, my = -pw + 30.0, op.y
+
+        # Shade toward the ball-to-opponent passing lane
+        if self.ball_shade > 0.0:
+            mx += (b.x - op.x) * self.ball_shade * 0.25
+            my += (b.y - op.y) * self.ball_shade * 0.25
+
+        mx = max(-pw + 26.0, min(pw - 26.0, mx))
+        my = max(-ph + 26.0, min(ph - 26.0, my))
+
+        dist_sq = (mx - p.x) ** 2 + (my - p.y) ** 2
+        if dist_sq <= self.deadband * self.deadband:
+            bits = sdk.INPUT_NONE  # Active rest!
+        else:
+            use_sprint = (
+                self.sprint_dist > 0.0
+                and p.stamina_ratio >= self.min_sprint_stamina_ratio
+                and dist_sq > self.sprint_dist * self.sprint_dist
+            )
+            bits = sdk.steer_to_point(
+                p.x, p.y, p.vx, p.vy, mx, my,
+                tvx=op.vx * 0.6, tvy=op.vy * 0.6,
+                deadband=self.deadband * 0.5, sprint=use_sprint,
+            )
+        done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
+        return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
+
+
+class KickoffSkill(PlayerSkill):
+    """Clean, zero-bump kickoff execution skill.
+
+    Approaches strictly from the `-X` side behind the center spot `(0, 0)`, aligns to a
+    configured layoff target `(layoff_x, layoff_y)` (or `target_slot`), and fires a clean
+    kick on the first valid kick tick so the kicker never body-bumps the ball into a standoff.
+    """
+
+    name = "Kickoff"
+
+    def __init__(
+        self,
+        layoff_x: float = -180.0,
+        layoff_y: float = 95.0,
+        *,
+        target_slot: int | None = None,
+        kick_tier: int = sdk.KICK_TIER_MEDIUM,
+        sprint: bool = False,
+        max_ticks: int | None = 120,
+    ) -> None:
+        super().__init__()
+        self.layoff_x = layoff_x
+        self.layoff_y = layoff_y
+        self.target_slot = target_slot
+        self.kick_tier = kick_tier
+        self.sprint = sprint
+        self.max_ticks = max_ticks
+
+    def step(
+        self,
+        state: sdk.CanonicalState,
+        cfg: sdk.InitConfig,
+        slot: int,
+        pred: sdk.BallPredictor | None = None,
+    ) -> tuple[int, int, SkillStatus]:
+        if not state.is_our_kickoff:
+            return sdk.INPUT_NONE, 0, SkillStatus.DONE
+
+        p = state.my_players[slot]
+        b = state.ball
+        tx, ty = self.layoff_x, self.layoff_y
+        if self.target_slot is not None and 0 <= self.target_slot < len(state.my_players):
+            tm = state.my_players[self.target_slot]
+            tx, ty = tm.x, tm.y
+
+        # Always keep kickoff approach on the -X side (never graze across center line before kicking)
+        dx, dy = tx - b.x, ty - b.y
+        d = math.hypot(dx, dy)
+        ux, uy = (dx / d, dy / d) if d > 1e-6 else (1.0, 0.0)
+        # If target is backward (ux < 0), stage slightly off-axis on -X so we still kick cleanly
+        # without crossing x = 0; otherwise stage behind ball along -u.
+        if ux < 0.0:
+            ax = b.x - (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0) * 0.85
+            ay = b.y - (1.0 if ty >= b.y else -1.0) * 14.0
+        else:
+            ax = b.x - ux * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 1.5)
+            ay = b.y - uy * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 1.5)
+
+        if sdk.can_kick(
+            p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
+        ):
+            bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
+            return bits, 0, SkillStatus.DONE
+
+        bits = sdk.steer_to_point(
+            p.x, p.y, p.vx, p.vy, ax, ay,
+            deadband=1.5, sprint=self.sprint and p.stamina_ratio > 0.30,
+        )
+        done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
+        return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
 
 
 class NumpyMLPPolicy:

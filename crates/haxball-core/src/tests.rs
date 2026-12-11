@@ -1293,3 +1293,149 @@ fn soccer_offside_called_on_active_involvement_and_exempt_on_throw_in() {
     assert_eq!(s.phase, GamePhase::Playing);
     assert!(!s.offside_flagged[2], "no offside directly from a throw-in");
 }
+
+#[test]
+fn soccer_goal_kick_excludes_all_non_goalie_players_from_penalty_box() {
+    let cfg = StadiumConfig::soccer();
+    let pw = cfg.pitch_half_width;
+    let gbd = cfg.goal_box_depth;
+    let gbh = cfg.goal_box_half_height;
+    let r = cfg.player_radius;
+
+    // Test Red Goal Kick
+    let mut s = GameState::with_config(101, 11, cfg);
+    // Place Red teammates (slots 1, 2) and Blue opponent (slot 12) deep inside Red's box
+    s.players[1].pos = Vec2::new(-pw + 40.0, 0.0);
+    s.players[2].pos = Vec2::new(-pw + 60.0, 150.0);
+    s.players[12].pos = Vec2::new(-pw + 50.0, -50.0);
+    let red_spot = Vec2::new(-pw + gbd, gbh);
+    s.enter_set_piece(crate::SetPieceKind::GoalKick, Team::Red, red_spot);
+
+    // Red GK (slot 0) remains inside box behind the ball
+    assert!(s.players[0].pos.x < -pw + gbd);
+    // All other players (both Red teammates and Blue opponents) must be strictly outside Red's box
+    for i in 1..s.active_players {
+        let p = s.players[i].pos;
+        let inside_box = p.x < -pw + gbd + r - 1e-2 && p.y.abs() < gbh + r - 1e-2;
+        assert!(
+            !inside_box,
+            "Player {} at ({:.1}, {:.1}) must be outside Red penalty box on GoalKick",
+            i, p.x, p.y
+        );
+    }
+    // Attempting to walk back into Red's box before GK kicks must remain blocked
+    let mut walk_in = [PlayerInput::default(); MAX_PLAYERS];
+    walk_in[1] = PlayerInput::new(PlayerInput::LEFT);
+    for _ in 0..20 {
+        s.step(&walk_in);
+    }
+    let p1 = s.players[1].pos;
+    assert!(
+        !(p1.x < -pw + gbd + r - 1e-2 && p1.y.abs() < gbh + r - 1e-2),
+        "Teammate slot 1 entered Red box during GoalKick: ({:.1}, {:.1})",
+        p1.x,
+        p1.y
+    );
+
+    // Test Blue Goal Kick
+    let blue_gk = s.team_size;
+    s.players[blue_gk + 1].pos = Vec2::new(pw - 35.0, 20.0);
+    s.players[3].pos = Vec2::new(pw - 50.0, -100.0);
+    let blue_spot = Vec2::new(pw - gbd, -gbh);
+    s.enter_set_piece(crate::SetPieceKind::GoalKick, Team::Blue, blue_spot);
+    assert!(s.players[blue_gk].pos.x > pw - gbd);
+    for i in 0..s.active_players {
+        if i == blue_gk {
+            continue;
+        }
+        let p = s.players[i].pos;
+        let inside_box = p.x > pw - gbd - r + 1e-2 && p.y.abs() < gbh + r - 1e-2;
+        assert!(
+            !inside_box,
+            "Player {} at ({:.1}, {:.1}) must be outside Blue penalty box on GoalKick",
+            i, p.x, p.y
+        );
+    }
+}
+
+#[test]
+fn soccer_set_piece_disallows_self_pass_double_touch() {
+    let cfg = StadiumConfig::soccer();
+    let mut s = GameState::with_config(202, 5, cfg);
+
+    // 1. Throw-In self-pass must award indirect free kick to Blue
+    let spot = Vec2::new(200.0, -cfg.pitch_half_height);
+    s.enter_set_piece(crate::SetPieceKind::ThrowIn, Team::Red, spot);
+    s.players[1].pos = Vec2::new(200.0, -cfg.pitch_half_height - 20.0);
+    s.players[1].vel = Vec2::ZERO;
+    // Move other players away
+    for i in 0..s.active_players {
+        if i != 1 {
+            s.players[i].pos = Vec2::new(-800.0 + (i as f32) * 40.0, 400.0);
+            s.players[i].vel = Vec2::ZERO;
+        }
+    }
+    // Red slot 1 kicks the throw-in softly downward
+    let mut inp = [PlayerInput::default(); MAX_PLAYERS];
+    inp[1] = PlayerInput::new(PlayerInput::DOWN | PlayerInput::KICK);
+    s.step(&inp);
+    assert_eq!(s.phase, GamePhase::Playing);
+    assert_eq!(s.set_piece_taker, Some(1));
+
+    // Advance 2 ticks (separated), then move slot 1 directly onto the ball to self-pass
+    let idle = [PlayerInput::default(); MAX_PLAYERS];
+    s.step(&idle);
+    s.step(&idle);
+    s.players[1].pos = s.ball.pos + Vec2::new(0.0, -18.0);
+    s.players[1].vel = Vec2::new(0.0, 2.0);
+    s.step(&idle);
+    assert_eq!(
+        s.phase,
+        GamePhase::SetPieceBlue,
+        "Throw-in self-pass must award free kick to opposing team"
+    );
+    assert_eq!(s.set_piece_kind, crate::SetPieceKind::OffsideFreeKick);
+
+    // 2. Free-Kick self-pass must also award indirect free kick to Red
+    let fk_spot = Vec2::new(-100.0, 0.0);
+    s.enter_set_piece(crate::SetPieceKind::OffsideFreeKick, Team::Blue, fk_spot);
+    let blue_taker = s.team_size + 1;
+    s.players[blue_taker].pos = fk_spot + Vec2::new(20.0, 0.0);
+    s.players[blue_taker].vel = Vec2::ZERO;
+    let mut b_inp = [PlayerInput::default(); MAX_PLAYERS];
+    b_inp[blue_taker] = PlayerInput::new(PlayerInput::LEFT | PlayerInput::KICK);
+    s.step(&b_inp);
+    assert_eq!(s.phase, GamePhase::Playing);
+    assert_eq!(s.set_piece_taker, Some(blue_taker));
+    s.step(&idle);
+    s.players[blue_taker].pos = s.ball.pos + Vec2::new(18.0, 0.0);
+    s.players[blue_taker].vel = Vec2::new(-2.0, 0.0);
+    s.step(&idle);
+    assert_eq!(
+        s.phase,
+        GamePhase::SetPieceRed,
+        "Free-kick self-pass must award free kick to opposing team"
+    );
+
+    // 3. Legal pass to a teammate clears set_piece_taker so the original taker can touch it again!
+    s.enter_set_piece(crate::SetPieceKind::ThrowIn, Team::Red, spot);
+    s.players[1].pos = spot + Vec2::new(0.0, -20.0);
+    s.players[1].vel = Vec2::ZERO;
+    s.players[2].pos = spot + Vec2::new(0.0, 140.0);
+    s.players[2].vel = Vec2::ZERO;
+    let mut pass_in = [PlayerInput::default(); MAX_PLAYERS];
+    pass_in[1] = PlayerInput::new(PlayerInput::DOWN | PlayerInput::KICK);
+    s.step(&pass_in);
+    assert_eq!(s.set_piece_taker, Some(1));
+    // Teammate slot 2 touches the ball
+    s.players[2].pos = s.ball.pos + Vec2::new(0.0, 18.0);
+    s.players[2].vel = Vec2::new(0.0, -2.0);
+    s.step(&idle);
+    assert_eq!(s.phase, GamePhase::Playing);
+    assert_eq!(s.set_piece_taker, None, "Teammate touch must clear set_piece_taker");
+    // Now slot 1 can legally touch it again
+    s.players[1].pos = s.ball.pos + Vec2::new(0.0, -18.0);
+    s.players[1].vel = Vec2::new(0.0, 2.0);
+    s.step(&idle);
+    assert_eq!(s.phase, GamePhase::Playing);
+}

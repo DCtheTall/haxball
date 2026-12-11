@@ -57,7 +57,7 @@ try:
 except ImportError:
     _orjson = None
 
-SDK_VERSION = "1.0.0"
+SDK_VERSION = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # Input bitmasks & kick power tiers (crates/haxball-core/src/types.rs)
@@ -767,7 +767,9 @@ class CanonicalState:
             self.last_touch_team = (1 - ltt_int) if is_blue else ltt_int
         self.no_offside_restart = bool(raw.get("noOffsideRestart", False))
         raw_ks = raw.get("setPieceKickerSlot")
-        self.set_piece_kicker_slot = int(raw_ks) if raw_ks is not None else None
+        self.set_piece_kicker_slot = (
+            (int(raw_ks) % cfg.team_size) if raw_ks is not None else None
+        )
 
         self.is_playing = phase == PHASE_PLAYING
         self.is_goal_scored = phase == PHASE_GOAL_SCORED
@@ -2269,18 +2271,26 @@ if __package__:
         ActionAdapter,
         BarrierHoldSkill,
         CornerKickSkill,
+        CurvedShotSkill,
+        DribbleCarrySkill,
         GoalKickSkill,
         GoalkeeperArcSkill,
         HoldPositionSkill,
         InterceptBallSkill,
         KickTowardSkill,
+        KickoffSkill,
         MoveToPointSkill,
+        NoOwnGoalGuardSkill,
         NumpyMLPPolicy,
         OffsideSafeRunSkill,
+        OneTouchRedirectSkill,
+        PassingSkill,
         PlayerSkill,
         RLPolicySkill,
         RawActionAdapter,
+        SafeClearanceSkill,
         SetPieceApproachSkill,
+        ShadowMarkSkill,
         ShotLineJockeySkill,
         SkillOptionAdapter,
         SkillStatus,
@@ -2296,18 +2306,26 @@ else:
         ActionAdapter,
         BarrierHoldSkill,
         CornerKickSkill,
+        CurvedShotSkill,
+        DribbleCarrySkill,
         GoalKickSkill,
         GoalkeeperArcSkill,
         HoldPositionSkill,
         InterceptBallSkill,
         KickTowardSkill,
+        KickoffSkill,
         MoveToPointSkill,
+        NoOwnGoalGuardSkill,
         NumpyMLPPolicy,
         OffsideSafeRunSkill,
+        OneTouchRedirectSkill,
+        PassingSkill,
         PlayerSkill,
         RLPolicySkill,
         RawActionAdapter,
+        SafeClearanceSkill,
         SetPieceApproachSkill,
+        ShadowMarkSkill,
         ShotLineJockeySkill,
         SkillOptionAdapter,
         SkillStatus,

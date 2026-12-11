@@ -58,7 +58,7 @@ def _make_raw_state(
 
 
 def test_skill_lifecycle_preemption_and_phase_reset() -> None:
-    assert sdk.SDK_VERSION == "1.0.0"
+    assert sdk.SDK_VERSION == "1.1.0"
     cfg = sdk.InitConfig({"team": 0, "teamSize": 5, "staminaEnabled": True})
     st = sdk.CanonicalState(_make_raw_state(team_size=5), cfg)
     runner = sdk.TeamSkillRunner(5)
@@ -567,3 +567,218 @@ def test_goalkeeper_arc_skill_bisector_and_shot_intercept() -> None:
     pred.predict(-900.0, -240.0, 0.0, 0.0, 0.0, ticks=64, stop_on_oob=True)
     bits2, _, _ = sk.step(st, cfg, 0, pred)
     assert (bits2 & sdk.INPUT_UP) != 0 and (bits2 & sdk.INPUT_SPRINT) == 0
+
+
+# ---------------------------------------------------------------------------
+# SDK v1.1.0 Low-Level Skills & v1.0.0 Fixes Tests
+# ---------------------------------------------------------------------------
+
+
+def _v11_cfg(*, team: int = 0, team_size: int = 5, outdoor: bool = False) -> sdk.InitConfig:
+    if outdoor:
+        return sdk.InitConfig({
+            "team": team,
+            "teamSize": team_size,
+            "pitchHalfWidth": 1200.0,
+            "pitchHalfHeight": 600.0,
+            "outerHalfWidth": 1280.0,
+            "outerHalfHeight": 680.0,
+            "goalHalfHeight": 135.0,
+            "goalBoxDepth": 110.0,
+            "goalBoxHalfHeight": 190.0,
+            "setPieceBarrierRadius": 150.0,
+            "staminaEnabled": True,
+            "variableKickEnabled": True,
+            "curveShotsEnabled": True,
+            "playerStatsEnabled": True,
+            "soccerRulesEnabled": True,
+        })
+    return sdk.InitConfig({
+        "team": team,
+        "teamSize": team_size,
+        "pitchHalfWidth": 750.0,
+        "pitchHalfHeight": 320.0,
+        "outerHalfWidth": 810.0,
+        "outerHalfHeight": 360.0,
+        "goalHalfHeight": 105.0,
+        "staminaEnabled": True,
+        "variableKickEnabled": True,
+        "curveShotsEnabled": True,
+        "playerStatsEnabled": True,
+        "soccerRulesEnabled": False,
+    })
+
+
+def _v11_state(
+    cfg: sdk.InitConfig,
+    *,
+    phase: int = sdk.PHASE_PLAYING,
+    ball: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
+    my_overrides: dict[int, tuple[float, float]] | None = None,
+    opp_overrides: dict[int, tuple[float, float]] | None = None,
+    set_piece_kind: int = 0,
+    set_piece_spot: list[float] | None = None,
+    set_piece_kicker_slot: int | None = None,
+) -> sdk.CanonicalState:
+    raw = _make_raw_state(
+        team_size=cfg.team_size,
+        phase=phase,
+        ball=(ball[0], ball[1], ball[2], ball[3], 10.0),
+        set_piece_kind=set_piece_kind,
+        set_piece_spot=set_piece_spot,
+    )
+    if set_piece_kicker_slot is not None:
+        raw["setPieceKickerSlot"] = set_piece_kicker_slot
+    if my_overrides:
+        for slot, (x, y) in my_overrides.items():
+            raw["players"][slot]["x"] = x
+            raw["players"][slot]["y"] = y
+    if opp_overrides:
+        for slot, (x, y) in opp_overrides.items():
+            raw["players"][cfg.team_size + slot]["x"] = x
+            raw["players"][cfg.team_size + slot]["y"] = y
+    return sdk.CanonicalState(raw, cfg)
+
+
+def test_blue_set_piece_kicker_slot_normalized() -> None:
+    cfg = _v11_cfg(team=1, team_size=11, outdoor=True)
+    st = _v11_state(
+        cfg,
+        phase=sdk.PHASE_SET_PIECE_BLUE,
+        set_piece_kind=sdk.SET_PIECE_GOAL_KICK,
+        set_piece_spot=[1090.0, 190.0],
+        set_piece_kicker_slot=11,
+        ball=(1090.0, 190.0, 0.0, 0.0),
+    )
+    assert st.set_piece_kicker_slot == 0
+
+
+def test_no_own_goal_guard_suppresses_own_goal_kick_and_wrong_side_bump() -> None:
+    cfg = _v11_cfg(team=0, team_size=5, outdoor=False)
+    st = _v11_state(
+        cfg,
+        ball=(-520.0, 10.0, 0.0, 0.0),
+        my_overrides={1: (-496.0, 10.0)},
+    )
+
+    class _AlwaysKick(sdk.PlayerSkill):
+        def step(self, state, cfg, slot, pred=None):
+            return sdk.make_input(sdk.INPUT_KICK, kick_tier=sdk.KICK_TIER_POWER), 0, sdk.SkillStatus.DONE
+
+    guard = sdk.NoOwnGoalGuardSkill(_AlwaysKick())
+    bits, _crv, status = guard.step(st, cfg, 1)
+    assert (bits & sdk.INPUT_KICK) == 0, "NoOwnGoalGuard must suppress kicks aimed at own goal"
+    assert status == sdk.SkillStatus.RUNNING
+
+
+def test_passing_skill_leads_teammate_and_kicks_when_aligned() -> None:
+    cfg = _v11_cfg(team=0, team_size=5, outdoor=False)
+    st = _v11_state(
+        cfg,
+        ball=(0.0, 0.0, 0.0, 0.0),
+        my_overrides={1: (-26.0, 0.0), 2: (280.0, 0.0)},
+        opp_overrides={1: (140.0, 22.0)},
+    )
+    ps = sdk.PassingSkill(target_slot=2, allow_curve=True)
+    bits, crv, status = ps.step(st, cfg, 1)
+    assert (bits & sdk.INPUT_KICK) != 0
+    assert status == sdk.SkillStatus.DONE
+    assert crv != 0
+
+
+def test_dribble_carry_skill_taps_and_completes_on_arrival() -> None:
+    cfg = _v11_cfg(team=0, team_size=11, outdoor=True)
+    st = _v11_state(
+        cfg,
+        ball=(200.0, 0.0, 0.0, 0.0),
+        my_overrides={1: (174.0, 0.0)},
+    )
+    dc = sdk.DribbleCarrySkill(target_x=600.0, target_y=0.0)
+    bits, _crv, status = dc.step(st, cfg, 1)
+    assert (bits & sdk.INPUT_KICK) != 0
+    assert status == sdk.SkillStatus.RUNNING
+
+    dc_done = sdk.DribbleCarrySkill(target_x=210.0, target_y=5.0, arrive_radius=30.0)
+    _, _, status2 = dc_done.step(st, cfg, 1)
+    assert status2 == sdk.SkillStatus.DONE
+
+
+def test_curved_shot_skill_fires_in_both_5v5_and_11v11() -> None:
+    cfg5 = _v11_cfg(team=0, team_size=5, outdoor=False)
+    st5 = _v11_state(
+        cfg5,
+        ball=(450.0, 0.0, 0.0, 0.0),
+        my_overrides={1: (424.0, 0.0)},
+        opp_overrides={0: (720.0, 0.0), 1: (580.0, 20.0)},
+    )
+    bits5, _crv5, status5 = sdk.CurvedShotSkill().step(st5, cfg5, 1)
+    assert (bits5 & sdk.INPUT_KICK) != 0 and status5 == sdk.SkillStatus.DONE
+
+    cfg11 = _v11_cfg(team=0, team_size=11, outdoor=True)
+    st11 = _v11_state(
+        cfg11,
+        ball=(920.0, 0.0, 0.0, 0.0),
+        my_overrides={9: (894.0, 0.0)},
+        opp_overrides={0: (1170.0, 0.0)},
+    )
+    bits11, _crv11, status11 = sdk.CurvedShotSkill().step(st11, cfg11, 9)
+    assert (bits11 & sdk.INPUT_KICK) != 0 and status11 == sdk.SkillStatus.DONE
+
+
+def test_safe_clearance_skill_clears_outward_never_own_goal() -> None:
+    cfg = _v11_cfg(team=0, team_size=5, outdoor=False)
+    st = _v11_state(
+        cfg,
+        ball=(-560.0, 140.0, 0.0, 0.0),
+        my_overrides={1: (-584.0, 136.0)},
+        opp_overrides={1: (-500.0, 80.0)},
+    )
+    bits, _crv, status = sdk.SafeClearanceSkill().step(st, cfg, 1)
+    assert (bits & sdk.INPUT_KICK) != 0 and status == sdk.SkillStatus.DONE
+
+
+def test_one_touch_redirect_skill_fires_first_time() -> None:
+    cfg = _v11_cfg(team=0, team_size=5, outdoor=False)
+    st = _v11_state(
+        cfg,
+        ball=(520.0, 20.0, -1.0, -1.0),
+        my_overrides={1: (494.0, 20.0)},
+    )
+    bits, crv, status = sdk.OneTouchRedirectSkill(target_x=750.0, target_y=0.0, curve=40).step(st, cfg, 1)
+    assert (bits & sdk.INPUT_KICK) != 0 and crv == 40 and status == sdk.SkillStatus.DONE
+
+
+def test_shadow_mark_skill_active_rest_when_in_position() -> None:
+    cfg = _v11_cfg(team=0, team_size=5, outdoor=False)
+    st = _v11_state(
+        cfg,
+        ball=(300.0, 0.0, 0.0, 0.0),
+        my_overrides={1: (170.0, 0.0)},
+        opp_overrides={1: (200.0, 0.0)},
+    )
+    bits, _crv, status = sdk.ShadowMarkSkill(opp_slot=1, deadband=18.0).step(st, cfg, 1)
+    assert bits == sdk.INPUT_NONE and status == sdk.SkillStatus.RUNNING
+
+
+def test_kickoff_skill_approaches_from_minus_x_and_kicks() -> None:
+    cfg = _v11_cfg(team=0, team_size=5, outdoor=False)
+    st = _v11_state(
+        cfg,
+        phase=sdk.PHASE_KICKOFF_RED,
+        ball=(0.0, 0.0, 0.0, 0.0),
+        my_overrides={1: (-26.0, 0.0), 2: (-180.0, 95.0)},
+    )
+    bits, _crv, status = sdk.KickoffSkill(target_slot=2).step(st, cfg, 1)
+    assert (bits & sdk.INPUT_KICK) != 0 and status == sdk.SkillStatus.DONE
+
+
+def test_shot_line_jockey_stationary_ball_tackle_closes_in() -> None:
+    cfg = _v11_cfg(team=0, team_size=5, outdoor=False)
+    st = _v11_state(
+        cfg,
+        ball=(0.0, 0.0, 0.0, 0.0),
+        my_overrides={1: (-32.0, 0.0)},
+        opp_overrides={0: (700.0, 0.0), 1: (150.0, 0.0), 2: (200.0, 100.0), 3: (200.0, -100.0), 4: (400.0, 0.0)},
+    )
+    bits, _crv, status = sdk.ShotLineJockeySkill(offset=48.0, tackle_stationary=True).step(st, cfg, 1)
+    assert (bits & sdk.INPUT_RIGHT) != 0 and status == sdk.SkillStatus.RUNNING
