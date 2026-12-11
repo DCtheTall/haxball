@@ -316,7 +316,7 @@ class InterceptBallSkill(PlayerSkill):
                 tx, ty = hit[1], hit[2]
         bits = sdk.steer_to_point(
             p.x, p.y, p.vx, p.vy, tx, ty,
-            tvx=b.vx * 0.5, tvy=b.vy * 0.5, sprint=use_sprint,
+            tvx=b.vx * 0.5, tvy=b.vy * 0.5, brake_lead=0.14, sprint=use_sprint,
         )
         crv = 0
         reached = sdk.can_kick(
@@ -384,14 +384,20 @@ class KickTowardSkill(PlayerSkill):
                 bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
                 return bits, self.curve, SkillStatus.DONE
 
-        # Approach behind the ball along `-aim` without bumping it off-line
-        stage_x = b.x + b.vx * 2.0 - ux * 26.0
-        stage_y = b.y + b.vy * 2.0 - uy * 26.0
-        bits = sdk.steer_around_circle(
-            p.x, p.y, p.vx, p.vy, stage_x, stage_y, b.x, b.y,
-            avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0,
-            margin=8.0, sprint=use_sprint,
-        )
+        # Approach into the kick annulus along `-aim` with drive-through momentum
+        stage_x = b.x + b.vx * 2.0 - ux * 22.0
+        stage_y = b.y + b.vy * 2.0 - uy * 22.0
+        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 3.0 and math.hypot(p.x - b.x, p.y - b.y) < 75.0:
+            bits = sdk.steer_around_circle(
+                p.x, p.y, p.vx, p.vy, stage_x, stage_y, b.x, b.y,
+                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 3.0,
+                margin=8.0, sprint=use_sprint,
+            )
+        else:
+            bits = sdk.steer_to_point(
+                p.x, p.y, p.vx, p.vy, stage_x, stage_y,
+                tvx=b.vx * 0.75, tvy=b.vy * 0.75, brake_lead=0.16, sprint=use_sprint,
+            )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
 
@@ -1098,7 +1104,9 @@ class GoalkeeperArcSkill(PlayerSkill):
         if shot_y is not None:
             tx, ty = line_x, shot_y
             need_sprint = p.stamina_ratio > self.min_sprint_stamina_ratio and abs(p.y - ty) > 6.0
-            bits = sdk.steer_to_point(p.x, p.y, p.vx, p.vy, tx, ty, deadband=1.5, sprint=need_sprint)
+            bits = sdk.steer_to_point(
+                p.x, p.y, p.vx, p.vy, tx, ty, deadband=1.5, brake_lead=0.28, sprint=need_sprint
+            )
         else:
             # 2. Exact post-to-post angle bisector between (-pw, -gh) and (-pw, +gh)
             v1x, v1y = -pw - b.x, -gh - b.y
@@ -1342,15 +1350,19 @@ class NoOwnGoalGuardSkill(PlayerSkill):
                     )
                     return wrap_bits, 0, SkillStatus.RUNNING
 
-            # Wrong-side body-bump guard inside own danger zone
-            if p.x > b.x + 1.5 and math.hypot(p.x - b.x, p.y - b.y) < self.bump_guard_dist:
-                # Check if movement bits push toward the ball while wrong-sided
-                safe_tx = max(-pw + 22.0, b.x - 36.0)
-                safe_ty = b.y
+            # Wrong-side body-bump guard inside own danger zone (surgical: only when moving -X into ball, not endline-pinned)
+            if (
+                b.x > -pw + 42.0
+                and p.x > b.x + 2.0
+                and (bits & sdk.INPUT_LEFT) != 0
+                and math.hypot(p.x - b.x, p.y - b.y) < min(self.bump_guard_dist, 60.0)
+            ):
+                safe_tx = max(-pw + 22.0, b.x - 32.0)
+                safe_ty = b.y + (22.0 if p.y >= b.y else -22.0)
                 wrap_bits = sdk.steer_around_circle(
                     p.x, p.y, p.vx, p.vy, safe_tx, safe_ty, b.x, b.y,
-                    avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 5.0,
-                    margin=10.0, deadband=3.0, sprint=p.stamina_ratio > 0.18,
+                    avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 4.0,
+                    margin=8.0, deadband=2.0, sprint=p.stamina_ratio > 0.16,
                 )
                 return wrap_bits, 0, SkillStatus.RUNNING
 
@@ -1479,6 +1491,12 @@ class PassingSkill(PlayerSkill):
         ux, uy = (dx / d, dy / d) if d > 1e-6 else (1.0, 0.0)
         use_sprint = self.sprint and p.stamina_ratio > 0.20
 
+        # Relax alignment slightly when an opponent is closing fast (< 65u)
+        under_pressure = any(
+            (op.x - b.x) ** 2 + (op.y - b.y) ** 2 < 65.0 * 65.0 for op in state.opp_players
+        )
+        eff_dot = max(0.58, self.align_dot - 0.25) if under_pressure else self.align_dot
+
         if sdk.can_kick(
             p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
         ):
@@ -1486,26 +1504,25 @@ class PassingSkill(PlayerSkill):
             kd = math.hypot(kdx, kdy)
             if kd > 1e-6:
                 dot = (kdx * ux + kdy * uy) / kd
-                if dot >= self.align_dot:
+                if dot >= eff_dot:
                     bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=tier)
                     return bits, crv, SkillStatus.DONE
 
-        # Approach behind the ball along -u
-        stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0
+        # Approach into the kick annulus along -u with drive-through momentum
+        stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 3.0
         ax = b.x - ux * stage_d
         ay = b.y - uy * stage_d
-        # Avoid body-bumping ball if approaching from ahead of the pass direction
-        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 2.0:
+        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 3.0 and math.hypot(p.x - b.x, p.y - b.y) < 75.0:
             bits = sdk.steer_around_circle(
                 p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
-                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 5.0,
-                margin=10.0, deadband=2.5, sprint=use_sprint,
+                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 3.0,
+                margin=8.0, deadband=2.0, sprint=use_sprint,
             )
         else:
             bits = sdk.steer_to_point(
                 p.x, p.y, p.vx, p.vy, ax, ay,
-                tvx=b.vx * 0.7, tvy=b.vy * 0.7,
-                deadband=2.0, sprint=use_sprint,
+                tvx=b.vx * 0.75, tvy=b.vy * 0.75,
+                deadband=1.5, brake_lead=0.16, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1613,7 +1630,7 @@ class DribbleCarrySkill(PlayerSkill):
             bits = sdk.steer_to_point(
                 p.x, p.y, p.vx, p.vy, ax, ay,
                 tvx=b.vx * 0.85, tvy=b.vy * 0.85,
-                deadband=2.0, sprint=use_sprint,
+                deadband=1.5, brake_lead=0.16, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1655,12 +1672,16 @@ class CurvedShotSkill(PlayerSkill):
     ) -> tuple[float, float, int]:
         p = state.my_players[slot]
         b = state.ball
-        pw, gh = cfg.pitch_half_width, cfg.goal_half_height
+        pw, ph, gh = cfg.pitch_half_width, cfg.pitch_half_height, cfg.goal_half_height
         opps = state.opp_players
-        post_y = max(18.0, gh - 22.0)
-        aim_ys = (-post_y, 0.0, post_y)
-        curves = (0, -60, 60, -95, 95) if cfg.curve_shots_enabled else (0,)
+        post_y = max(18.0, gh - 20.0)
         walls = not cfg.soccer_rules_enabled
+        # Direct goal-mouth targets + 5v5 indoor sidewall bank targets
+        if walls:
+            aim_ys = (-post_y, 0.0, post_y, 2.0 * ph - post_y * 0.5, -2.0 * ph + post_y * 0.5)
+        else:
+            aim_ys = (-post_y, 0.0, post_y)
+        curves = (0, -65, 65, -95, 95) if cfg.curve_shots_enabled else (0,)
         bp = pred if pred is not None else sdk.BallPredictor(cfg)
         kick_mult = sdk.KICK_POWER_MULTS[self.kick_tier] if cfg.variable_kick_enabled else 1.0
         base_kick = p.attributes.max_kick_strength if p.attributes is not None else 5.0
@@ -1675,17 +1696,19 @@ class CurvedShotSkill(PlayerSkill):
             if d < 1e-6:
                 continue
             ux, uy = dx / d, dy / d
+            is_bank = abs(ay) > ph
             for crv in curves:
                 omega = b.omega * cfg.kick_spin_carryover + (crv / 100.0) * max_spin
                 if walls:
-                    hit_goal, _ex, cross_y, _t_hit, _bounces = bp.predict_shot_arc(
+                    hit_goal, _ex, cross_y, _t_hit, bounces = bp.predict_shot_arc(
                         b.x, b.y, ux * eff_kick, uy * eff_kick, omega,
-                        max_ticks=95, walls=True,
+                        max_ticks=110, walls=True,
                     )
-                    if not hit_goal or abs(cross_y) > gh - 10.0:
+                    if not hit_goal or abs(cross_y) > gh - 8.0:
                         continue
                     clr = sdk.lane_min_clearance(b.x, b.y, pw, cross_y, opps, radius=sdk.PLAYER_RADIUS)
-                    score = clr * 2.0 + abs(cross_y) * 0.25 - abs(crv) * 0.04
+                    bank_bonus = 18.0 if (is_bank and bounces >= 1) else 0.0
+                    score = clr * 2.0 + abs(cross_y) * 0.25 + bank_bonus - abs(crv) * 0.03
                 else:
                     hit_goal, _ex, cross_y, _t_hit, min_clr = bp.predict_outdoor_shot(
                         b.x, b.y, ux * eff_kick, uy * eff_kick, omega, opps,
@@ -1713,30 +1736,34 @@ class CurvedShotSkill(PlayerSkill):
         d = math.hypot(dx, dy)
         ux, uy = (dx / d, dy / d) if d > 1e-6 else (1.0, 0.0)
         use_sprint = self.sprint and p.stamina_ratio > 0.14
+        under_pressure = any(
+            (op.x - b.x) ** 2 + (op.y - b.y) ** 2 < 68.0 * 68.0 for op in state.opp_players
+        )
+        eff_dot = max(0.55, self.align_dot - 0.32) if under_pressure else self.align_dot
 
         if sdk.can_kick(
             p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
         ):
             kdx, kdy = b.x - p.x, b.y - p.y
             kd = math.hypot(kdx, kdy)
-            if kd > 1e-6 and ((kdx * ux + kdy * uy) / kd) >= self.align_dot:
+            if kd > 1e-6 and ((kdx * ux + kdy * uy) / kd) >= eff_dot:
                 bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
                 return bits, crv, SkillStatus.DONE
 
-        stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0
+        stage_d = sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 3.0
         ax = b.x - ux * stage_d
         ay = b.y - uy * stage_d
-        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 2.0:
+        if ((p.x - b.x) * ux + (p.y - b.y) * uy) > 3.0 and math.hypot(p.x - b.x, p.y - b.y) < 75.0:
             bits = sdk.steer_around_circle(
                 p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
-                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 5.0,
-                margin=10.0, deadband=2.5, sprint=use_sprint,
+                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 3.0,
+                margin=8.0, deadband=2.0, sprint=use_sprint,
             )
         else:
             bits = sdk.steer_to_point(
                 p.x, p.y, p.vx, p.vy, ax, ay,
-                tvx=b.vx * 0.7, tvy=b.vy * 0.7,
-                deadband=2.0, sprint=use_sprint,
+                tvx=b.vx * 0.75, tvy=b.vy * 0.75,
+                deadband=1.5, brake_lead=0.14, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1806,24 +1833,26 @@ class SafeClearanceSkill(PlayerSkill):
         ):
             kdx, kdy = b.x - p.x, b.y - p.y
             kd = math.hypot(kdx, kdy)
-            # Only fire if strictly away from own goal (kdx > 0) and reasonably aligned
-            if kd > 1e-6 and (kdx / kd) > 0.20 and ((kdx * ux + kdy * uy) / kd) >= self.align_dot:
+            # Only fire if strictly away from own goal (kdx > 0) and reasonably aligned (relaxes under pressure)
+            under_p = any((op.x - b.x) ** 2 + (op.y - b.y) ** 2 < 65.0 * 65.0 for op in opps)
+            eff_dot = 0.45 if under_p else self.align_dot
+            if kd > 1e-6 and (kdx / kd) > 0.15 and ((kdx * ux + kdy * uy) / kd) >= eff_dot:
                 bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
                 return bits, 0, SkillStatus.DONE
 
-        ax = max(-pw + 22.0, b.x - ux * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0))
-        ay = b.y - uy * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 2.0)
-        if p.x > b.x + 2.0:
+        ax = max(-pw + 22.0, b.x - ux * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 3.0))
+        ay = b.y - uy * (sdk.PLAYER_RADIUS + sdk.BALL_RADIUS - 3.0)
+        if p.x > b.x + 2.0 and math.hypot(p.x - b.x, p.y - b.y) < 75.0:
             bits = sdk.steer_around_circle(
                 p.x, p.y, p.vx, p.vy, ax, ay, b.x, b.y,
-                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 5.0,
-                margin=10.0, deadband=2.5, sprint=use_sprint,
+                avoid_radius=sdk.PLAYER_RADIUS + sdk.BALL_RADIUS + 3.0,
+                margin=8.0, deadband=2.0, sprint=use_sprint,
             )
         else:
             bits = sdk.steer_to_point(
                 p.x, p.y, p.vx, p.vy, ax, ay,
-                tvx=b.vx * 0.7, tvy=b.vy * 0.7,
-                deadband=2.5, sprint=use_sprint,
+                tvx=b.vx * 0.75, tvy=b.vy * 0.75,
+                deadband=1.5, brake_lead=0.14, sprint=use_sprint,
             )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
@@ -1902,7 +1931,7 @@ class OneTouchRedirectSkill(PlayerSkill):
         bits = sdk.steer_to_point(
             p.x, p.y, p.vx, p.vy, tx, ty,
             tvx=b.vx * 0.5, tvy=b.vy * 0.5,
-            deadband=2.0, sprint=use_sprint,
+            deadband=1.5, brake_lead=0.12, sprint=use_sprint,
         )
         done = self.max_ticks is not None and (self.ticks + 1) >= self.max_ticks
         return bits, 0, (SkillStatus.DONE if done else SkillStatus.RUNNING)
