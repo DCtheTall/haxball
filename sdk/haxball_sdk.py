@@ -1585,6 +1585,60 @@ def compute_kick_velocity(
     return new_vx, new_vy, new_omega, cur_stam
 
 
+def steer_pd(
+    px: float,
+    py: float,
+    pvx: float,
+    pvy: float,
+    tx: float,
+    ty: float,
+    *,
+    tvx: float = 0.0,
+    tvy: float = 0.0,
+    arrive_tau: float = 2.6,
+    max_speed: float = 4.8,
+    deadband: float = 2.0,
+    sprint: bool = False,
+) -> int:
+    """Physics-exact 8-way PD velocity controller for HaxBall (`v_next = (v + a) * 0.96`).
+
+    Drives directly through moving targets without premature 24-tick coast-braking,
+    while cleanly entering idle active-rest (`INPUT_NONE`) inside `deadband`.
+    """
+    dx = tx - px
+    dy = ty - py
+    d2 = dx * dx + dy * dy
+    rvx = pvx - tvx
+    rvy = pvy - tvy
+    if deadband > 0.0 and d2 <= deadband * deadband and (rvx * rvx + rvy * rvy) <= 0.16:
+        return INPUT_NONE
+    dist = math.sqrt(d2)
+    speed = dist / arrive_tau if arrive_tau > 1e-6 else max_speed
+    if speed > max_speed:
+        speed = max_speed
+    if dist > 1e-6:
+        inv_d = speed / dist
+        vdx = tvx + dx * inv_d
+        vdy = tvy + dy * inv_d
+    else:
+        vdx = tvx
+        vdy = tvy
+    ax = vdx / PLAYER_DAMPING - pvx
+    ay = vdy / PLAYER_DAMPING - pvy
+    aax = ax if ax >= 0.0 else -ax
+    aay = ay if ay >= 0.0 else -ay
+    if aax < 1e-4 and aay < 1e-4:
+        return INPUT_NONE
+    bits = 0
+    if aax > aay * 0.41421356237309503:
+        bits |= INPUT_RIGHT if ax > 0.0 else INPUT_LEFT
+    if aay > aax * 0.41421356237309503:
+        bits |= INPUT_DOWN if ay > 0.0 else INPUT_UP
+    if sprint and bits:
+        bits |= INPUT_SPRINT
+    return bits
+
+
 def steer_to_point(
     px: float,
     py: float,
