@@ -1696,14 +1696,22 @@ class CurvedShotSkill(PlayerSkill):
         b = state.ball
         pw, ph, gh = cfg.pitch_half_width, cfg.pitch_half_height, cfg.goal_half_height
         opps = state.opp_players
-        post_y = max(18.0, gh - 20.0)
+        opp_gk = max(opps, key=lambda o: o.x) if opps else None
+        post_y = max(18.0, gh - 18.0)
         walls = not cfg.soccer_rules_enabled
-        # Direct goal-mouth targets + 5v5 indoor sidewall bank targets
+        # Fast approach mode when far from ball: aim directly away from opponent GK
+        if (p.x - b.x) ** 2 + (p.y - b.y) ** 2 > 75.0 * 75.0:
+            if opp_gk is not None:
+                ay = -post_y if opp_gk.y >= 0.0 else post_y
+            else:
+                ay = 0.0
+            return (pw, ay, 0)
+
         if walls:
             aim_ys = (-post_y, 0.0, post_y, 2.0 * ph - post_y * 0.5, -2.0 * ph + post_y * 0.5)
         else:
             aim_ys = (-post_y, 0.0, post_y)
-        curves = (0, -65, 65, -95, 95) if cfg.curve_shots_enabled else (0,)
+        curves = (0, -70, 70, -100, 100) if cfg.curve_shots_enabled else (0,)
         bp = pred if pred is not None else sdk.BallPredictor(cfg)
         kick_mult = sdk.KICK_POWER_MULTS[self.kick_tier] if cfg.variable_kick_enabled else 1.0
         base_kick = p.attributes.max_kick_strength if p.attributes is not None else 5.0
@@ -1711,7 +1719,7 @@ class CurvedShotSkill(PlayerSkill):
         eff_kick = base_kick * kick_mult
 
         best_score = -1e9
-        best_aim = (pw, 0.0, 0)
+        best_aim = (pw, -post_y if (opp_gk is not None and opp_gk.y >= 0.0) else post_y, 0)
         for ay in aim_ys:
             dx, dy = pw - b.x, ay - b.y
             d = math.hypot(dx, dy)
@@ -1721,24 +1729,34 @@ class CurvedShotSkill(PlayerSkill):
             is_bank = abs(ay) > ph
             for crv in curves:
                 omega = b.omega * cfg.kick_spin_carryover + (crv / 100.0) * max_spin
+                svx = b.vx + ux * eff_kick
+                svy = b.vy + uy * eff_kick
                 if walls:
-                    hit_goal, _ex, cross_y, _t_hit, bounces = bp.predict_shot_arc(
-                        b.x, b.y, ux * eff_kick, uy * eff_kick, omega,
-                        max_ticks=110, walls=True,
+                    hit_goal, _ex, cross_y, t_hit, bounces = bp.predict_shot_arc(
+                        b.x, b.y, svx, svy, omega,
+                        max_ticks=96, walls=True,
                     )
                     if not hit_goal or abs(cross_y) > gh - 8.0:
                         continue
+                    gk_margin = 0.0
+                    if opp_gk is not None:
+                        gk_reach_t = math.hypot(pw - 22.0 - opp_gk.x, cross_y - opp_gk.y) / 4.2
+                        gk_margin = (gk_reach_t - t_hit) * 4.0
                     clr = sdk.lane_min_clearance(b.x, b.y, pw, cross_y, opps, radius=sdk.PLAYER_RADIUS)
-                    bank_bonus = 18.0 if (is_bank and bounces >= 1) else 0.0
-                    score = clr * 2.0 + abs(cross_y) * 0.25 + bank_bonus - abs(crv) * 0.03
+                    bank_bonus = 22.0 if (is_bank and bounces >= 1) else 0.0
+                    score = clr * 1.8 + gk_margin + abs(cross_y) * 0.25 + bank_bonus - abs(crv) * 0.02
                 else:
-                    hit_goal, _ex, cross_y, _t_hit, min_clr = bp.predict_outdoor_shot(
-                        b.x, b.y, ux * eff_kick, uy * eff_kick, omega, opps,
-                        max_ticks=110,
+                    hit_goal, _ex, cross_y, t_hit, min_clr = bp.predict_outdoor_shot(
+                        b.x, b.y, svx, svy, omega, opps,
+                        max_ticks=100,
                     )
                     if not hit_goal or abs(cross_y) > gh - 10.0 or min_clr < self.min_clearance:
                         continue
-                    score = min_clr * 2.5 + abs(cross_y) * 0.30 - abs(crv) * 0.03
+                    gk_margin = 0.0
+                    if opp_gk is not None:
+                        gk_reach_t = math.hypot(pw - 24.0 - opp_gk.x, cross_y - opp_gk.y) / 4.0
+                        gk_margin = (gk_reach_t - t_hit) * 4.0
+                    score = min_clr * 2.5 + gk_margin + abs(cross_y) * 0.30 - abs(crv) * 0.02
                 if score > best_score:
                     best_score = score
                     best_aim = (pw, ay, crv)
@@ -1764,46 +1782,66 @@ class CurvedShotSkill(PlayerSkill):
                 pw, gh = cfg.pitch_half_width, cfg.goal_half_height
                 walls = not cfg.soccer_rules_enabled
                 bp = pred if pred is not None else sdk.BallPredictor(cfg)
-                kick_mult = sdk.KICK_POWER_MULTS[self.kick_tier] if cfg.variable_kick_enabled else 1.0
+                opp_gk = max(state.opp_players, key=lambda o: o.x) if state.opp_players else None
                 base_kick = p.attributes.max_kick_strength if p.attributes is not None else 5.0
                 max_spin = p.attributes.max_spin_impulse if p.attributes is not None else 0.65
-                eff_kick = base_kick * kick_mult
-                svx = b.vx + knx * eff_kick
-                svy = b.vy + kny * eff_kick
-                curves = (0, -65, 65, -95, 95) if cfg.curve_shots_enabled else (0,)
+                tiers = (
+                    (sdk.KICK_TIER_POWER, sdk.KICK_TIER_STANDARD)
+                    if (cfg.variable_kick_enabled and p.stamina_ratio > 0.72)
+                    else (self.kick_tier,)
+                )
+                curves = (0, -70, 70, -100, 100) if cfg.curve_shots_enabled else (0,)
                 best_live_sc = -1e9
                 best_live_crv = 0
-                for c_try in curves:
-                    om = b.omega * cfg.kick_spin_carryover + (c_try / 100.0) * max_spin
-                    if walls:
-                        hg, _ex, cy, _th, _bn = bp.predict_shot_arc(b.x, b.y, svx, svy, om, max_ticks=100, walls=True)
-                        if hg and abs(cy) <= gh - 8.0:
-                            clr = sdk.lane_min_clearance(b.x, b.y, pw, cy, state.opp_players, radius=sdk.PLAYER_RADIUS)
-                            if clr >= self.min_clearance:
-                                sc = clr * 2.0 + abs(cy) * 0.25
+                best_live_tier = self.kick_tier
+                for tr in tiers:
+                    km = sdk.KICK_POWER_MULTS[tr] if cfg.variable_kick_enabled else 1.0
+                    ek = base_kick * km
+                    svx = b.vx + knx * ek
+                    svy = b.vy + kny * ek
+                    for c_try in curves:
+                        om = b.omega * cfg.kick_spin_carryover + (c_try / 100.0) * max_spin
+                        if walls:
+                            hg, _ex, cy, t_hit, _bn = bp.predict_shot_arc(b.x, b.y, svx, svy, om, max_ticks=96, walls=True)
+                            if hg and abs(cy) <= gh - 7.0:
+                                gk_m = 0.0
+                                if opp_gk is not None:
+                                    gk_m = (math.hypot(pw - 22.0 - opp_gk.x, cy - opp_gk.y) / 4.2 - t_hit) * 4.0
+                                clr = sdk.lane_min_clearance(b.x, b.y, pw, cy, state.opp_players, radius=sdk.PLAYER_RADIUS)
+                                if clr >= self.min_clearance or gk_m > 4.0:
+                                    sc = clr * 1.8 + gk_m + abs(cy) * 0.25
+                                    if sc > best_live_sc:
+                                        best_live_sc = sc
+                                        best_live_crv = c_try
+                                        best_live_tier = tr
+                        else:
+                            hg, _ex, cy, t_hit, mclr = bp.predict_outdoor_shot(b.x, b.y, svx, svy, om, state.opp_players, max_ticks=100)
+                            if hg and abs(cy) <= gh - 10.0 and mclr >= self.min_clearance:
+                                sc = mclr * 2.5 + abs(cy) * 0.30
                                 if sc > best_live_sc:
                                     best_live_sc = sc
                                     best_live_crv = c_try
-                    else:
-                        hg, _ex, cy, _th, mclr = bp.predict_outdoor_shot(b.x, b.y, svx, svy, om, state.opp_players, max_ticks=110)
-                        if hg and abs(cy) <= gh - 10.0 and mclr >= self.min_clearance:
-                            sc = mclr * 2.5 + abs(cy) * 0.30
-                            if sc > best_live_sc:
-                                best_live_sc = sc
-                                best_live_crv = c_try
+                                    best_live_tier = tr
                 if best_live_sc > -1e8:
-                    bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=self.kick_tier)
+                    bits = sdk.make_input(sdk.INPUT_KICK, kick_tier=best_live_tier)
                     return bits, best_live_crv, SkillStatus.DONE
 
         tx, ty, crv = self._choose_shot(state, cfg, slot, pred)
         dx, dy = tx - b.x, ty - b.y
         d = math.hypot(dx, dy)
         ux, uy = (dx / d, dy / d) if d > 1e-6 else (1.0, 0.0)
-        use_sprint = self.sprint and p.stamina_ratio > 0.14
+        # Velocity-compensated approach direction so moving ball kicks cleanly toward target
+        v_kick = (p.attributes.max_kick_strength if p.attributes is not None else 5.0)
+        vcx = ux * v_kick - b.vx * 0.65
+        vcy = uy * v_kick - b.vy * 0.65
+        vcd = math.hypot(vcx, vcy)
+        if vcd > 1e-6:
+            ux, uy = vcx / vcd, vcy / vcd
+        use_sprint = self.sprint and p.stamina_ratio > 0.78
         under_pressure = any(
             (op.x - b.x) ** 2 + (op.y - b.y) ** 2 < 68.0 * 68.0 for op in state.opp_players
         )
-        eff_dot = max(0.55, self.align_dot - 0.32) if under_pressure else self.align_dot
+        eff_dot = max(0.55, self.align_dot - 0.30) if under_pressure else self.align_dot
 
         if sdk.can_kick(
             p.x, p.y, b.x, b.y, kick_margin=cfg.kick_margin, kick_cooldown=p.kick_cooldown
